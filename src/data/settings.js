@@ -50,6 +50,11 @@ const definitions = {
     type: 'boolean',
     default: true
   },
+  scamDetectTextScan: {
+    description: 'Also read the text inside screenshots to catch edited scam variants',
+    type: 'boolean',
+    default: true
+  },
   scamDetectPunishment: {
     description: 'Action taken after a scam image is removed',
     type: 'choice',

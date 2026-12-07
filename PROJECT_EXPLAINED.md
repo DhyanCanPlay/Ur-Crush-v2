@@ -169,12 +169,17 @@ For every non-bot guild message, in order:
    channel from attachments, embeds and image links is downloaded, hashed with a 64-bit dHash, and
    compared with the reference hashes in `src/hacked-id-images`. A Hamming distance within the
    built-in threshold deletes the message, applies the optional `timeout` / `kick` / `ban`
-   punishment, and posts a warning. The warning can be disabled, kept forever, or auto-deleted
-   after `scamDetectWarningLifetimeSeconds`, and its text comes from the custom templates in
-   `scamDetectMessages` (random pick, `{user}` / `{action}` placeholders) or the default text.
+   punishment, and posts a warning. When no hash matches and `scamDetectTextScan` is on, tall
+   screenshot-shaped images are run through OCR (`ocr.js`, tesseract in a worker thread) and the
+   extracted text is scored against the scam wording in `phrases.js` — that catches edited reposts
+   with a different creator, amount or domain. The warning can be disabled, kept forever, or
+   auto-deleted after `scamDetectWarningLifetimeSeconds`, and its text comes from the custom
+   templates in `scamDetectMessages` (random pick, `{user}` / `{action}` placeholders) or the
+   default text.
    The module is split by responsibility:
    `images.js` (find/download), `hash.js` (dHash + distance), `references.js` (reference cache),
-   `scan.js` (compare), `punish.js` (moderation), `warning.js` (template pick/render),
+   `scan.js` (hash pass then text pass), `phrases.js` (scam wording score), `ocr.js` (tesseract),
+   `punish.js` (moderation), `warning.js` (template pick/render),
    `enforce.js` (delete + warn).
 3. **GIF-only**: if enabled, the message is in the configured channel and `hasGif()` is false →
    delete and return.

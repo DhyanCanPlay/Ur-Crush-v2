@@ -1,5 +1,6 @@
 /** Message-level enforcement: delete a matching image, punish, and warn. */
 const { EmbedBuilder } = require('discord.js');
+const { DEFAULT_THRESHOLD } = require('./constants');
 const { loadScamImages, getReferenceHashes } = require('./references');
 const { checkMessageForScams } = require('./scan');
 const { applyPunishment } = require('./punish');
@@ -7,7 +8,8 @@ const { pickWarningTemplate, renderWarning } = require('./warning');
 
 /**
  * Deletes a message when one of its images matches a reference scam
- * screenshot. Returns true when the message was removed.
+ * screenshot, or when the text inside the image reads like a giveaway scam.
+ * Returns true when the message was removed.
  */
 async function enforceScamImages(message, settings) {
   if (!settings?.scamDetectEnabled) return false;
@@ -15,7 +17,9 @@ async function enforceScamImages(message, settings) {
   await loadScamImages();
   if (!getReferenceHashes().length) return false;
 
-  const match = await checkMessageForScams(message);
+  const match = await checkMessageForScams(message, DEFAULT_THRESHOLD, getReferenceHashes(), {
+    textScan: settings.scamDetectTextScan !== false
+  });
   if (!match) return false;
 
   try {
@@ -36,9 +40,13 @@ async function enforceScamImages(message, settings) {
     await sendWarning(message, settings, outcome);
   }
 
+  const detail =
+    match.reason === 'text'
+      ? `text score ${match.score}: ${match.hits.join(', ')}`
+      : `match: ${match.matchedFile}, distance: ${match.minDistance}`;
+
   console.log(
-    `[ScamDetector] Removed scam image from ${message.author.tag || message.author.id} ` +
-      `(match: ${match.matchedFile}, distance: ${match.minDistance}).`
+    `[ScamDetector] Removed scam image from ${message.author.tag || message.author.id} (${detail}).`
   );
   return true;
 }

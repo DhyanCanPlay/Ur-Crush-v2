@@ -15,6 +15,7 @@ const { isImageUrl, extractImageUrls } = require('./images');
 const { loadScamImages, getReferenceHashes, getReferenceCount } = require('./references');
 const { checkMessageForScams } = require('./scan');
 const { applyPunishment } = require('./punish');
+const { scoreScamText, MIN_SCORE } = require('./phrases');
 const { enforceScamImages } = require('./enforce');
 
 module.exports = {
@@ -28,6 +29,8 @@ module.exports = {
   getReferenceHashes,
   getReferenceCount,
   checkMessageForScams,
+  scoreScamText,
+  MIN_SCORE,
   applyPunishment,
   enforceScamImages
 };

@@ -75,6 +75,7 @@ function baseEmbed(settings) {
   const warning = settings.scamDetectWarningEnabled !== false;
   const lifetime = settings.scamDetectWarningLifetimeSeconds ?? 5;
   const messages = Array.isArray(settings.scamDetectMessages) ? settings.scamDetectMessages : [];
+  const textScan = settings.scamDetectTextScan !== false;
 
   const fields = [
     { name: `${enabled ? E.online : E.offline} Status`, value: enabled ? 'Enabled' : 'Disabled', inline: true },
@@ -95,6 +96,11 @@ function baseEmbed(settings) {
       name: `${E.info} Messages`,
       value: messages.length ? `${messages.length} custom` : 'Default text',
       inline: true
+    },
+    {
+      name: `${E.link} Text scan`,
+      value: textScan ? 'On · reads image text' : 'Off',
+      inline: true
     }
   );
 
@@ -102,7 +108,8 @@ function baseEmbed(settings) {
     .setColor(enabled ? 0x57f287 : 0x95a5a6)
     .setTitle(`${E.gavel} Scam image detection`)
     .setDescription(
-      'Compares images posted anywhere in the server with known scam screenshots and removes matches. Reference images live in `src/hacked-id-images`.'
+      'Compares images posted anywhere in the server with known scam screenshots and removes matches. ' +
+        'Pixels are hashed first, then the text inside the image is read, so edited reposts with a different creator or amount are caught too.'
     )
     .addFields(fields);
 }
@@ -119,6 +126,14 @@ function scamView(settings) {
     navigation.push(button('settings:scam:timeout', 'Timeout', ButtonStyle.Secondary, E.pause));
   }
   navigation.push(button('settings:scam:messages', 'Messages', ButtonStyle.Secondary, E.info));
+  navigation.push(
+    button(
+      'settings:scam:text-scan',
+      settings.scamDetectTextScan === false ? 'Text scan: Off' : 'Text scan: On',
+      ButtonStyle.Secondary,
+      E.link
+    )
+  );
 
   return {
     embeds: [baseEmbed(settings)],
@@ -402,6 +417,8 @@ async function handleScamSection(interaction, action, rest = []) {
   } else if (action === 'msg-add') {
     await interaction.showModal(messageModal());
     return true;
+  } else if (action === 'text-scan') {
+    await updateGuildSetting(guildId, 'scamDetectTextScan', settings.scamDetectTextScan === false);
   } else if (action === 'msg-del') {
     const index = Number(target);
     const messages = Array.isArray(settings.scamDetectMessages) ? [...settings.scamDetectMessages] : [];
