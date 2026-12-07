@@ -18,7 +18,7 @@ Enable the **Message Content Intent** in the Discord Developer Portal for anti-l
 
 ## Available commands
 
-- `/settings` opens the interactive settings menu with buttons and channel/role/user selectors.
+- `/settings` opens the interactive settings menu with buttons and channel/role/user selectors. The panel is locked to the member who opened it.
 - `/ping` checks that the bot is online.
 - `/config list` shows the current server settings.
 - `/config get key:<setting>` shows one setting.
@@ -33,5 +33,6 @@ Enable the **Message Content Intent** in the Discord Developer Portal for anti-l
 - `/emoji` adds, steals, removes, lists, and converts custom emojis to PNG.
 - `/sticker` adds, steals, removes, lists, and converts stickers to PNG.
 - `/tempchat start|stop` tracks and removes messages from a temporary session in the current channel.
+- `/vcmoveall from:<voice> to:<voice>` moves all connected members from one voice channel to another.
 
 Only members with the relevant Discord permission can use management commands. Settings and temporary-chat records are stored in Supabase Postgres.

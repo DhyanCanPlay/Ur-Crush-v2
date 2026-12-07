@@ -14,10 +14,11 @@ TypeScript, no sharding. One process, one database.
 | **Scam images** | Hashes posted images against reference scam screenshots and removes matches. Managed from `/settings` → Scam images; `/scamcheck` scans recent history. |
 | **GIF-only channels** | Converts image/video uploads (videos capped at five seconds) in the chosen channel to GIFs, removes original posts and non-GIF messages, and preserves existing GIF uploads. |
 | **Temp chat** | Tracks every message in a channel so they can all be deleted when the session is stopped. |
+| **Voice** | `/vcmoveall` moves everyone from one voice channel to another. |
 | **Emoji tools** | Add, steal, remove, list, and convert emojis to PNG. |
 | **Sticker tools** | Add, steal, list, remove, and convert stickers to PNG. |
 | **Utility** | `/ping`, `/nickedit`, `/config` get/set/list/reset. |
-| **Settings panel** | `/settings` — an interactive embed with buttons, channel/role/user select menus, and modals. |
+| **Settings panel** | `/settings` — an interactive embed with buttons, channel/role/user select menus, and modals, locked to the user who opened it. |
 
 Settings are **per server** (guild). Commands are registered **per guild only** — the bot never
 creates global commands, so it stays private to the servers it is invited to.

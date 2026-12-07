@@ -3,7 +3,8 @@
  * `settings:`. Returns true when the interaction belonged to the panel.
  *
  * Permission is checked here, per interaction, so the panel message itself can
- * stay public in the channel.
+ * stay public in the channel. The panel is also locked to the user who opened
+ * it, using the message's interaction metadata.
  */
 const { normalizeDomains } = require('../../features/antilinks');
 const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
@@ -285,6 +286,18 @@ async function handleSettingsInteraction(interaction) {
 
   if (!isComponent && !interaction.isModalSubmit()) return false;
   if (!interaction.customId?.startsWith('settings:')) return false;
+
+  const ownerId =
+    interaction.message?.interactionMetadata?.user?.id ||
+    interaction.message?.interaction?.user?.id ||
+    null;
+  if (ownerId && ownerId !== interaction.user.id) {
+    await interaction.reply({
+      content: `This panel belongs to <@${ownerId}>. Run /settings to open your own.`,
+      ephemeral: true
+    });
+    return true;
+  }
 
   if (interaction.isModalSubmit()) return handleModal(interaction);
 

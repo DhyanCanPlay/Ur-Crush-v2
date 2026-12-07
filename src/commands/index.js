@@ -20,6 +20,7 @@ const emoji2png = require('./emoji2png');
 const sticker = require('./sticker');
 const tempchat = require('./tempchat');
 const scamcheck = require('./scamcheck');
+const vcmoveall = require('./vcmoveall');
 
 const slashCommands = [
   ping,
@@ -32,7 +33,8 @@ const slashCommands = [
   emoji2png,
   sticker,
   tempchat,
-  scamcheck
+  scamcheck,
+  vcmoveall
 ];
 
 const commands = slashCommands.map((command) => command.data.toJSON());
