@@ -39,7 +39,10 @@ async function execute(interaction) {
   await interaction.editReply(`Scanning up to **${limit}** recent messages in <#${interaction.channelId}>…`);
 
   try {
-    const { scanned, deleted, failed, skipped } = await scanChannel(interaction.channel, { limit });
+    const { scanned, deleted, failed, skipped } = await scanChannel(interaction.channel, {
+      limit,
+      textScan: settings.scamDetectTextScan !== false
+    });
 
     const embed = new EmbedBuilder()
       .setColor(deleted ? 0xed4245 : 0x57f287)

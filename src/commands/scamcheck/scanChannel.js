@@ -56,7 +56,7 @@ async function deleteMessages(channel, messages) {
   return { deleted, failed, skipped };
 }
 
-async function scanChannel(channel, { limit }) {
+async function scanChannel(channel, { limit, textScan = true }) {
   let scanned = 0;
   let deleted = 0;
   let failed = 0;
@@ -77,7 +77,7 @@ async function scanChannel(channel, { limit }) {
       lastId = message.id;
       if (message.author.bot) continue;
 
-      const match = await checkMessageForScams(message);
+      const match = await checkMessageForScams(message, undefined, undefined, { textScan });
       if (match) matches.push(message);
     }
 
