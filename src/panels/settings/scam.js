@@ -21,6 +21,7 @@ const {
 } = require('discord.js');
 const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
 const { parseDuration, formatDuration } = require('../../utils/duration');
+const { applyView } = require('../../utils/respond');
 const E = require('../../emoji');
 
 const MIN_TIMEOUT = 1;
@@ -368,35 +369,35 @@ async function handleScamSection(interaction, action, rest = []) {
   if (action === 'toggle') {
     await updateGuildSetting(guildId, 'scamDetectEnabled', !settings.scamDetectEnabled);
   } else if (action === 'action') {
-    await interaction.update(scamActionView(settings));
+    await applyView(interaction, scamActionView(settings));
     return true;
   } else if (action === 'timeout') {
     if (target !== undefined) {
       const minutes = clamp(Number(target), MIN_TIMEOUT, MAX_TIMEOUT);
       await updateGuildSetting(guildId, 'scamDetectTimeoutMinutes', minutes);
-      await interaction.update(scamTimeoutView(await getGuildSettings(guildId)));
+      await applyView(interaction, scamTimeoutView(await getGuildSettings(guildId)));
       return true;
     }
-    await interaction.update(scamTimeoutView(settings));
+    await applyView(interaction, scamTimeoutView(settings));
     return true;
   } else if (action === 'timeout-custom') {
     await interaction.showModal(timeoutModal());
     return true;
   } else if (action === 'warning') {
-    await interaction.update(scamWarningView(settings));
+    await applyView(interaction, scamWarningView(settings));
     return true;
   } else if (action === 'warning-toggle') {
     await updateGuildSetting(guildId, 'scamDetectWarningEnabled', !(settings.scamDetectWarningEnabled !== false));
   } else if (action === 'lifetime' && target !== undefined) {
     const seconds = clamp(Number(target), MIN_LIFETIME, MAX_LIFETIME);
     await updateGuildSetting(guildId, 'scamDetectWarningLifetimeSeconds', seconds);
-    await interaction.update(scamWarningView(await getGuildSettings(guildId)));
+    await applyView(interaction, scamWarningView(await getGuildSettings(guildId)));
     return true;
   } else if (action === 'lifetime-custom') {
     await interaction.showModal(lifetimeModal());
     return true;
   } else if (action === 'messages') {
-    await interaction.update(scamMessagesView(settings));
+    await applyView(interaction, scamMessagesView(settings));
     return true;
   } else if (action === 'msg-add') {
     await interaction.showModal(messageModal());
@@ -412,7 +413,7 @@ async function handleScamSection(interaction, action, rest = []) {
     await updateGuildSetting(guildId, 'scamDetectPunishment', interaction.values[0]);
   }
 
-  await interaction.update(scamView(await getGuildSettings(guildId)));
+  await applyView(interaction, scamView(await getGuildSettings(guildId)));
   return true;
 }
 
@@ -460,7 +461,7 @@ async function handleScamModal(interaction) {
   }
 
   if (interaction.isFromMessage()) {
-    await interaction.update(view);
+    await applyView(interaction, view);
   } else {
     await interaction.reply({ content: 'Saved.', ephemeral: true });
   }

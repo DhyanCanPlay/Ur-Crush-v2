@@ -14,14 +14,23 @@ const { trackMessage } = require('../../features/tempchat');
 async function handleMessage(message) {
   if (!message.guild || message.author.bot) return;
 
-  const settings = await getGuildSettings(message.guild.id);
+  const startedAt = Date.now();
 
-  if (await enforceScamImages(message, settings)) return;
+  try {
+    const settings = await getGuildSettings(message.guild.id);
 
-  if (await enforceGifOnlyChannel(message, settings)) return;
+    if (await enforceScamImages(message, settings)) return;
 
-  if (await enforceAntiLinks(message, settings)) return;
-  await trackMessage(message);
+    if (await enforceGifOnlyChannel(message, settings)) return;
+
+    if (await enforceAntiLinks(message, settings)) return;
+    await trackMessage(message);
+  } finally {
+    const elapsed = Date.now() - startedAt;
+    if (elapsed > 1500) {
+      console.warn(`[Perf] message in ${message.guild.name} took ${elapsed}ms`);
+    }
+  }
 }
 
 module.exports = { handleMessage };

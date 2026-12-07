@@ -9,6 +9,7 @@
 const { normalizeDomains } = require('../../features/antilinks');
 const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
 const { hasManageGuild } = require('../../utils/permissions');
+const { applyView } = require('../../utils/respond');
 const { ruleModal, groupCreateModal, groupDomainModal } = require('./modals');
 const { handleScamSection, handleScamModal } = require('./scam');
 const {
@@ -36,6 +37,30 @@ const GROUP_FIELDS = {
   roles: { key: 'roleIds' },
   users: { key: 'userIds' }
 };
+
+/**
+ * Interactions that answer with a modal. Modals must be the acknowledgement
+ * themselves, so these are the only panel interactions not deferred up front.
+ */
+const MODAL_IDS = new Set([
+  'settings:anti:group-create',
+  'settings:anti:user-select',
+  'settings:anti:role-rule-select',
+  'settings:scam:timeout-custom',
+  'settings:scam:lifetime-custom',
+  'settings:scam:msg-add'
+]);
+
+function opensModal(interaction) {
+  if (MODAL_IDS.has(interaction.customId)) return true;
+
+  if (interaction.isButton()) {
+    const [, section, action, , verb, field] = interaction.customId.split(':');
+    if (section === 'anti' && action === 'g' && verb === 'add' && field === 'domains') return true;
+  }
+
+  return false;
+}
 
 async function deny(interaction) {
   await interaction.reply({ content: 'You need Manage Server permission.', ephemeral: true });
@@ -90,7 +115,7 @@ async function handleModal(interaction) {
     await updateGuildSetting(interaction.guildId, 'antiLinksGroups', groups);
 
     if (interaction.isFromMessage()) {
-      await interaction.update(antiGroupsView(settings));
+      await applyView(interaction, antiGroupsView(settings));
     } else {
       await interaction.reply({ content: `Created group **${name}**.`, ephemeral: true });
     }
@@ -120,7 +145,7 @@ async function handleModal(interaction) {
     await updateGuildSetting(interaction.guildId, 'antiLinksGroups', groups);
 
     if (interaction.isFromMessage()) {
-      await interaction.update(antiGroupFieldView(group, 'domains', interaction.guild));
+      await applyView(interaction, antiGroupFieldView(group, 'domains', interaction.guild));
     } else {
       await interaction.reply({ content: `Added ${domains.join(', ')}.`, ephemeral: true });
     }
@@ -151,20 +176,20 @@ async function handleGroupSection(interaction, settings, rest) {
   const group = groups.find((entry) => entry.id === groupId);
 
   if (!group) {
-    await interaction.update(antiGroupsView(settings));
+    await applyView(interaction, antiGroupsView(settings));
     return true;
   }
 
   if (verb === 'view') {
-    await interaction.update(antiGroupView(group));
+    await applyView(interaction, antiGroupView(group));
     return true;
   }
   if (verb === 'field') {
-    await interaction.update(antiGroupFieldView(group, field, interaction.guild));
+    await applyView(interaction, antiGroupFieldView(group, field, interaction.guild));
     return true;
   }
   if (verb === 'delete') {
-    await interaction.update(antiGroupDeleteView(group));
+    await applyView(interaction, antiGroupDeleteView(group));
     return true;
   }
   if (verb === 'delete-yes') {
@@ -173,7 +198,7 @@ async function handleGroupSection(interaction, settings, rest) {
       'antiLinksGroups',
       groups.filter((entry) => entry.id !== groupId)
     );
-    await interaction.update(antiGroupsView(await getGuildSettings(interaction.guildId)));
+    await applyView(interaction, antiGroupsView(await getGuildSettings(interaction.guildId)));
     return true;
   }
 
@@ -184,7 +209,7 @@ async function handleGroupSection(interaction, settings, rest) {
       group[definition.key].splice(index, 1);
       await updateGuildSetting(interaction.guildId, 'antiLinksGroups', groups);
     }
-    await interaction.update(antiGroupFieldView(group, field, interaction.guild));
+    await applyView(interaction, antiGroupFieldView(group, field, interaction.guild));
     return true;
   }
 
@@ -195,14 +220,14 @@ async function handleGroupSection(interaction, settings, rest) {
     }
 
     if (interaction.isButton()) {
-      await interaction.update(antiGroupPickerView(group, field));
+      await applyView(interaction, antiGroupPickerView(group, field));
       return true;
     }
 
     const definition = GROUP_FIELDS[field];
     group[definition.key] = [...new Set([...(group[definition.key] || []), ...interaction.values])];
     await updateGuildSetting(interaction.guildId, 'antiLinksGroups', groups);
-    await interaction.update(antiGroupFieldView(group, field, interaction.guild));
+    await applyView(interaction, antiGroupFieldView(group, field, interaction.guild));
     return true;
   }
 
@@ -211,7 +236,7 @@ async function handleGroupSection(interaction, settings, rest) {
     const removed = new Set(interaction.values);
     group[definition.key] = (group[definition.key] || []).filter((value) => !removed.has(value));
     await updateGuildSetting(interaction.guildId, 'antiLinksGroups', groups);
-    await interaction.update(antiGroupFieldView(group, field, interaction.guild));
+    await applyView(interaction, antiGroupFieldView(group, field, interaction.guild));
     return true;
   }
 
@@ -222,19 +247,19 @@ async function handleAntiSection(interaction, settings, action, rest) {
   const { guildId } = interaction;
 
   if (!action) {
-    await interaction.update(antiLinksView(settings));
+    await applyView(interaction, antiLinksView(settings));
     return true;
   }
   if (action === 'users') {
-    await interaction.update(antiUsersView(settings));
+    await applyView(interaction, antiUsersView(settings));
     return true;
   }
   if (action === 'roles') {
-    await interaction.update(antiRolesView(settings));
+    await applyView(interaction, antiRolesView(settings));
     return true;
   }
   if (action === 'groups') {
-    await interaction.update(antiGroupsView(settings));
+    await applyView(interaction, antiGroupsView(settings));
     return true;
   }
   if (action === 'group-create') {
@@ -243,7 +268,7 @@ async function handleAntiSection(interaction, settings, action, rest) {
   }
   if (action === 'group-open') {
     const group = settings.antiLinksGroups.find((entry) => entry.id === interaction.values[0]);
-    await interaction.update(group ? antiGroupView(group) : antiGroupsView(settings));
+    await applyView(interaction, group ? antiGroupView(group) : antiGroupsView(settings));
     return true;
   }
   if (action === 'user-select' && interaction.isUserSelectMenu()) {
@@ -258,7 +283,7 @@ async function handleAntiSection(interaction, settings, action, rest) {
     await updateGuildSetting(guildId, 'antiLinksEnabled', !settings.antiLinksEnabled);
   }
 
-  await interaction.update(antiLinksView(await getGuildSettings(guildId)));
+  await applyView(interaction, antiLinksView(await getGuildSettings(guildId)));
   return true;
 }
 
@@ -272,7 +297,7 @@ async function handleGifSection(interaction, action) {
     await updateGuildSetting(guildId, 'gifOnlyEnabled', true);
   }
 
-  await interaction.update(gifView(await getGuildSettings(guildId)));
+  await applyView(interaction, gifView(await getGuildSettings(guildId)));
   return true;
 }
 
@@ -307,15 +332,17 @@ async function handleSettingsInteraction(interaction) {
   }
   if (!hasManageGuild(interaction)) return deny(interaction);
 
+  if (!opensModal(interaction)) await interaction.deferUpdate();
+
   const settings = await getGuildSettings(interaction.guildId);
   const [, section, action, ...rest] = interaction.customId.split(':');
 
   if (section === 'home') {
-    await interaction.update(homeView(await getGuildSettings(interaction.guildId)));
+    await applyView(interaction, homeView(await getGuildSettings(interaction.guildId)));
     return true;
   }
   if (section === 'close') {
-    await interaction.update({ content: 'Settings closed.', embeds: [], components: [] });
+    await applyView(interaction, { content: 'Settings closed.', embeds: [], components: [] });
     return true;
   }
   if (section === 'anti') {
