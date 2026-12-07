@@ -1,0 +1,32 @@
+# UrCrush Discord Bot
+
+Private Discord bot using Discord slash commands and local SQLite.
+
+## Setup
+
+1. Install Node.js 20 or newer.
+2. Fill in the existing private `.env` file with `DISCORD_TOKEN` and `CLIENT_ID`.
+3. Run `npm start`.
+
+The bot automatically registers commands privately in every server where it is installed. It never registers global commands, and settings are stored separately by each server ID.
+Enable the **Message Content Intent** in the Discord Developer Portal for anti-links and GIF-only filtering.
+
+## Available commands
+
+- `/settings` opens the interactive settings menu with buttons and channel/role/user selectors.
+- `/ping` checks that the bot is online.
+- `/config list` shows the current server settings.
+- `/config get key:<setting>` shows one setting.
+- `/config set key:<setting> value:<value>` changes a setting.
+- `/config reset` restores defaults.
+- `/antilinks` enables link filtering (URLs, bare domains, and embed links; filenames and emails are ignored), full user/role/channel/category bypasses, and per-user/per-role allowed-domain rules. Use `*` as a rule/group domain to allow every domain.
+- `/settings` → **Anti-links** holds the link settings: user rules, role rules, and named groups (create a group, add its domains, then attach channels, categories, roles, or users — e.g. a “Socials” group allowed only in `#socials`). Channel/role exclusions remain available through `/antilinks`. `/config set antiLinksGroups` is intentionally blocked because groups are edited from the panel.
+- `/gifonly` configures a channel that converts image/video uploads to GIFs (videos are capped at five seconds) and removes original posts and non-GIF messages.
+- `/scamcheck [limit]` scans recent messages in the current channel for images that match the reference scam screenshots, deleting matches.
+- `/settings` → **Scam images** enables the detector, chooses delete/timeout/kick/ban, edits the timeout length (presets, or custom `30m` / `2h` / `1d` / `1w` / `1 month`), turns the warning notice on/off, sets how long it stays, and manages custom warning messages (add/delete, `{user}` and `{action}` placeholders). Images are scanned in every channel. Reference images live in `src/hacked-id-images`.
+- `/nickedit` changes a member’s nickname.
+- `/emoji` adds, steals, removes, lists, and converts custom emojis to PNG.
+- `/sticker` adds, steals, removes, lists, and converts stickers to PNG.
+- `/tempchat start|stop` tracks and removes messages from a temporary session in the current channel.
+
+Only members with the relevant Discord permission can use management commands. Settings and temporary-chat records are stored in `json.sqlite`.
