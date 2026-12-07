@@ -79,6 +79,11 @@ src/
 Supabase's IPv4 session pooler and exposes async helpers; the rest of the app uses
 `guildConfig.js` / `tempChannel.js`.
 
+Both of those keep an in-memory copy: settings for 30 seconds, temp-chat sessions until they are
+saved or deleted. Supabase is in another region, and without the cache each chat message and each
+panel click waited on network round trips, which pushed interactions past Discord's 3-second
+deadline. Only writes touch the database now.
+
 ---
 
 ## 4. Startup flow
