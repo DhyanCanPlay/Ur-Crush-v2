@@ -35,6 +35,13 @@ client.on(Events.MessageCreate, (message) => {
 
 client.on(Events.InteractionCreate, handleInteraction);
 
+client.rest.on('rateLimited', (info) => {
+  console.warn(
+    `[RateLimit] ${info.method} ${info.route} retry ${Math.round(info.timeToReset)}ms` +
+      `${info.global ? ' (global)' : ''}`
+  );
+});
+
 async function start() {
   await connectDatabase();
   await client.login(discordToken);
