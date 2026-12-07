@@ -15,7 +15,7 @@ async function execute(interaction) {
     return;
   }
 
-  const existing = findSession(interaction.guildId);
+  const existing = await findSession(interaction.guildId);
   const subcommand = interaction.options.getSubcommand();
 
   if (subcommand === 'status') {
@@ -55,7 +55,7 @@ async function execute(interaction) {
     fetchReply: true
   });
 
-  startSession({
+  await startSession({
     guildId: interaction.guildId,
     channelId: interaction.channelId,
     startedBy: interaction.user.id,

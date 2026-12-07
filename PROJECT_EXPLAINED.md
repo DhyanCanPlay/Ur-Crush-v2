@@ -1,8 +1,8 @@
 # UrCrush — Project Explained
 
 A private Discord bot written in plain Node.js (CommonJS), using **discord.js v14** for the
-Discord API and **better-sqlite3** for local storage. No web server, no build step, no
-TypeScript, no sharding. One process, one SQLite file.
+Discord API and **Postgres (Supabase)** via `pg` for storage. No web server, no build step, no
+TypeScript, no sharding. One process, one database.
 
 ---
 
@@ -29,7 +29,7 @@ creates global commands, so it stays private to the servers it is invited to.
 ```
 node >= 20
 discord.js ^14.18   Discord gateway + REST + builders
-better-sqlite3      synchronous local SQLite driver
+pg                  Postgres client (Supabase)
 sharp               image conversion (emoji/sticker -> PNG)
 ffmpeg-static       bundled media conversion (image/video -> GIF)
 dotenv              .env loading
@@ -43,8 +43,12 @@ Required environment variables (`.env`):
 - `CLIENT_ID` — application ID used for slash-command registration (required)
 - `OWNER_ID` — optional; this user bypasses every permission check for commands and the panel
   (anti-links still filters them unless explicitly bypassed)
+- `SUPABASEURL` — Postgres connection string (required unless `SUPABASE_POOLER_URL` is set)
+- `SUPABASE_POOLER_URL` — IPv4 session-pooler connection string; preferred because Supabase's
+  direct `db.<ref>.supabase.co` host is IPv6-only
 
-Fatal error at startup if `DISCORD_TOKEN` or `CLIENT_ID` is missing (`src/config.js`).
+Fatal error at startup if `DISCORD_TOKEN` or `CLIENT_ID` is missing (`src/config.js`), or if neither
+Supabase URL is set (`src/data/database.js`).
 
 ---
 
@@ -54,23 +58,25 @@ Fatal error at startup if `DISCORD_TOKEN` or `CLIENT_ID` is missing (`src/config
 src/
   index.js            Entry point: client login, guild command registration, event wiring
   config.js           .env loading + required-variable validation
-  db.js               Thin async wrapper that just calls ./sqlite and logs
-  sqlite.js           Real DB layer: opens json.sqlite, creates tables, read/write helpers
-  settings.js         Setting definitions (types + defaults), parsing/validation
-  featureUtils.js     getGuildSettings / updateGuildSetting / permission helpers
-  linkRules.js        Domain normalisation, link extraction, allow-list matching
-  messageHandler.js   Runtime message filter: anti-links, GIF-only, temp-chat tracking
-  commands.js         All slash-command definitions + their handlers
-  settingsUi.js       Interactive /settings panel (embeds, buttons, selects, modals)
-  models/
-    GuildConfig.js    Mongo-ish shim over the guild_configs table (findOne / findOneAndUpdate)
-    TempChannel.js     Mongo-ish shim over the temp_channels table (create/find/update/delete)
-json.sqlite           The database (plus -wal and -shm in WAL mode)
+  emoji.js            Application emoji registry
+  bot/
+    client.js         discord.js client + intents
+    registerCommands.js  Per-guild slash-command registration
+    events/           messageCreate + interactionCreate handlers
+  commands/           One folder per slash command
+  data/
+    database.js       Postgres pool, table creation, guild/temp-chat helpers
+    guildConfig.js    getGuildSettings / updateGuildSetting / resetGuildSettings
+    settings.js       Setting definitions (types + defaults), parsing/validation
+    tempChannel.js    Temp-chat session read/write helpers
+  features/           antilinks, gifonly, scamdetect/, tempchat
+  panels/settings/    /settings views, interactions, modals
+  utils/              permissions, formatting, duration parsing
 ```
 
-The two `models/*` files are intentionally shaped like Mongoose models (`findOne(...).lean()`,
-`$set`, `$push`, `$inc`) so the rest of the code reads like a document-database app while
-actually writing to SQLite.
+`src/data/database.js` is the only file that runs SQL. It keeps a `pg.Pool` connected through
+Supabase's IPv4 session pooler and exposes async helpers; the rest of the app uses
+`guildConfig.js` / `tempChannel.js`.
 
 ---
 
@@ -81,7 +87,8 @@ actually writing to SQLite.
 1. **Client** created with intents: `Guilds`, `GuildMessages`, `MessageContent`, `GuildMembers`.
    `MessageContent` is required for anti-links and GIF-only; it must be enabled in the Discord
    Developer Portal.
-2. `start()` → `connectDatabase()` (opens `json.sqlite`, `journal_mode = WAL`) → `client.login()`.
+2. `start()` → `connectDatabase()` (connects to Supabase via `pg` and creates the tables if
+   missing) → `client.login()`.
 3. On `ClientReady`, it loops every guild the bot is in and calls
    `REST.put(Routes.applicationGuildCommands(clientId, guild.id), { body: commands })`.
    Same thing on `GuildCreate`, so newly added servers get commands immediately.
@@ -286,8 +293,9 @@ These were found by reading the code — useful before relying on it in producti
    without requiring the user/role option, which is fine, but `add` silently falls through to
    `filtered.push(...)` even when domains normalise to an empty list — no, that case *is* guarded;
    the unguarded case is `action` values other than add/remove/list, which Discord prevents.
-10. **No graceful shutdown** — no `SIGINT` handler, so WAL files may linger; SQLite handles this
-    safely on next open, but it is worth adding `database.close()` in a shutdown hook.
+10. **No graceful shutdown** — no `SIGINT` handler, so the `pg` pool is not closed explicitly;
+    Postgres cleans up the connection when the process exits, but a shutdown hook calling
+    `closeDatabase()` would be tidier.
 
 ---
 
@@ -301,10 +309,12 @@ node -v
 DISCORD_TOKEN=your-bot-token
 CLIENT_ID=your-application-id
 OWNER_ID=optional-your-user-id
+SUPABASEURL=postgresql://postgres:password@db.<ref>.supabase.co:5432/postgres
+SUPABASE_POOLER_URL=postgresql://postgres.<ref>:password@aws-1-<region>.pooler.supabase.com:5432/postgres
 
 # 3. Install and run
 npm install
-npm start        # or: npm run dev
+npm start                  # or: npm run dev
 ```
 
 Then in the Discord Developer Portal:
@@ -313,7 +323,8 @@ Then in the Discord Developer Portal:
 - Invite the bot with `bot` + `applications.commands` scopes.
 - The bot registers commands the moment it joins a guild and on every restart.
 
-Delete `json.sqlite`, `json.sqlite-wal`, `json.sqlite-shm` to wipe all settings and sessions.
+Wipe all settings and sessions by running `TRUNCATE guild_configs, temp_channels;` in the Supabase
+SQL editor.
 
 ---
 
@@ -322,16 +333,16 @@ Delete `json.sqlite`, `json.sqlite-wal`, `json.sqlite-shm` to wipe all settings 
 ```
 Discord Gateway
    │
-   ├─ MessageCreate ──► messageHandler.handleMessage
-   │                      ├─ getGuildSettings ──► GuildConfig ──► sqlite.js ──► json.sqlite
+   ├─ MessageCreate ──► messageCreate.handleMessage
+   │                      ├─ getGuildSettings ──► guildConfig ──► database.js ──► Supabase
+   │                      ├─ Scam-image filter   (scamdetect/)
    │                      ├─ GIF-only filter      (delete / pass)
-   │                      ├─ Anti-links filter    (linkRules.js) (delete + warn / pass)
-   │                      └─ TempChannel.updateOne (track id + counters)
+   │                      ├─ Anti-links filter    (antilinks.js) (delete + warn / pass)
+   │                      └─ Temp-chat tracking   (tempchat.js)
    │
    └─ InteractionCreate
-          ├─ /settings ──► settingsUi.showSettings
+          ├─ /settings ──► panels/settings
           │                   └─ buttons/selects/modals ──► handleSettingsInteraction
-          └─ other commands ──► commands.handleCommand
-                                 └─ updateGuildSetting / GuildConfig / TempChannel
-                                                       └─ sqlite.js
+          └─ other commands ──► commands/*
+                                 └─ updateGuildSetting ──► database.js ──► Supabase
 ```

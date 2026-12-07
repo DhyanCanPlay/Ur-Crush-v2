@@ -7,7 +7,7 @@
 const { Events } = require('discord.js');
 const { client } = require('./bot/client');
 const { discordToken, ownerId } = require('./config');
-const { connectDatabase } = require('./data/sqlite');
+const { connectDatabase } = require('./data/database');
 const { registerCommands, registerAll } = require('./bot/registerCommands');
 const { handleMessage } = require('./bot/events/messageCreate');
 const { handleInteraction } = require('./bot/events/interactionCreate');

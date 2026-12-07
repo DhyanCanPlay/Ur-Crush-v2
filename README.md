@@ -1,12 +1,17 @@
 # UrCrush Discord Bot
 
-Private Discord bot using Discord slash commands and local SQLite.
+Private Discord bot using Discord slash commands and Supabase Postgres.
 
 ## Setup
 
 1. Install Node.js 20 or newer.
-2. Fill in the existing private `.env` file with `DISCORD_TOKEN` and `CLIENT_ID`.
+2. Fill in the existing private `.env` file with `DISCORD_TOKEN`, `CLIENT_ID`, and Supabase credentials:
+   - `SUPABASEURL` — the Postgres connection string (direct `db.<ref>.supabase.co` is IPv6-only).
+   - `SUPABASE_POOLER_URL` — the IPv4 session-pooler connection string (preferred). Find it in
+     Supabase Dashboard → Connect → Session pooler, or set `SUPABASEURL` to it directly.
 3. Run `npm start`.
+
+Tables (`guild_configs`, `temp_channels`) are created automatically on startup.
 
 The bot automatically registers commands privately in every server where it is installed. It never registers global commands, and settings are stored separately by each server ID.
 Enable the **Message Content Intent** in the Discord Developer Portal for anti-links and GIF-only filtering.
@@ -29,4 +34,4 @@ Enable the **Message Content Intent** in the Discord Developer Portal for anti-l
 - `/sticker` adds, steals, removes, lists, and converts stickers to PNG.
 - `/tempchat start|stop` tracks and removes messages from a temporary session in the current channel.
 
-Only members with the relevant Discord permission can use management commands. Settings and temporary-chat records are stored in `json.sqlite`.
+Only members with the relevant Discord permission can use management commands. Settings and temporary-chat records are stored in Supabase Postgres.

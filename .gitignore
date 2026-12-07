@@ -2,9 +2,7 @@ node_modules/
 .env
 npm-debug.log*
 debug.log
-json.sqlite
-json.sqlite-shm
-json.sqlite-wal
 key.key
 bot.err.log
 bot.log
+bot-run.log

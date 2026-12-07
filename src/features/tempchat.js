@@ -4,7 +4,7 @@
 const { findSession, saveSession, deleteSession } = require('../data/tempChannel');
 
 async function trackMessage(message) {
-  const session = findSession(message.guild.id, message.channelId);
+  const session = await findSession(message.guild.id, message.channelId);
   if (!session) return false;
 
   const hasImage = message.attachments.some((attachment) =>
@@ -19,11 +19,11 @@ async function trackMessage(message) {
   if (message.stickers.size) stats.stickers = (stats.stickers || 0) + 1;
   if (message.attachments.size) stats.attachments = (stats.attachments || 0) + 1;
 
-  saveSession(session);
+  await saveSession(session);
   return true;
 }
 
-function startSession({ guildId, channelId, startedBy, messageIds }) {
+async function startSession({ guildId, channelId, startedBy, messageIds }) {
   return saveSession({
     guildId,
     channelId,
@@ -46,7 +46,7 @@ async function stopSession(guild, session) {
     }
   }
 
-  deleteSession(session.guildId);
+  await deleteSession(session.guildId);
   return {
     deleted,
     duration: Math.floor((Date.now() - new Date(session.startedAt).getTime()) / 1000)
