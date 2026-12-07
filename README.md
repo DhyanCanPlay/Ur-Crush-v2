@@ -16,6 +16,23 @@ Tables (`guild_configs`, `temp_channels`) are created automatically on startup.
 The bot automatically registers commands privately in every server where it is installed. It never registers global commands, and settings are stored separately by each server ID.
 Enable the **Message Content Intent** in the Discord Developer Portal for anti-links and GIF-only filtering.
 
+### Running on a 1 GB Oracle instance
+
+The scam detector uses sharp, ffmpeg and tesseract (OCR). On a free AMD instance, keep the process inside the RAM budget:
+
+```bash
+# 2 GB swap so a heavy image never triggers the OOM killer
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+
+# cap the Node heap and restart if it ever grows past the budget
+pm2 start src/index.js --name BOTV2 \
+  --node-args="--max-old-space-size=384" \
+  --max-memory-restart 700M
+```
+
+Built-in limits: OCR runs one job at a time with at most two queued, uses one worker thread, downscales screenshots to 1000 px wide, kills a job after 25 s, shuts the worker down after 5 minutes idle, and skips OCR entirely when the process is above 550 MB RSS. sharp's cache is disabled and limited to one thread. OCR only starts after a hash miss, on one tall screenshot per message.
+
 ## Available commands
 
 - `/settings` opens the interactive settings menu with buttons and channel/role/user selectors. The panel is locked to the member who opened it.

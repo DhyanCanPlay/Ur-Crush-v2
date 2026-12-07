@@ -3,7 +3,16 @@
  *
  * Builds the client, wires events, registers commands and logs in. Everything
  * else lives in bot/, commands/, panels/, features/, data/ and utils/.
+ *
+ * sharp is capped before anything else loads it: the deployment target is a
+ * free Oracle instance with 1 GB of RAM and one shared core, so image work must
+ * not keep its own cache or fight over threads.
  */
+const sharp = require('sharp');
+
+sharp.cache(false);
+sharp.concurrency(1);
+
 const { Events } = require('discord.js');
 const { client } = require('./bot/client');
 const { discordToken, ownerId } = require('./config');
