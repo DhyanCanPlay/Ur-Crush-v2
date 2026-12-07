@@ -76,7 +76,7 @@ async function execute(interaction) {
   const lines = [`Moved **${moved}** member(s) from ${source} to ${destination}.`];
   if (failed) lines.push(`${failed} member(s) could not be moved.`);
 
-  await interaction.reply({ content: lines.join('\n'), ephemeral: true });
+  await interaction.reply({ content: lines.join('\n') });
 }
 
 module.exports = { data, execute, membersInChannel };
