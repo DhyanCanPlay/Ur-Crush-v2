@@ -7,7 +7,6 @@
 const { Events } = require('discord.js');
 const { client } = require('./bot/client');
 const { discordToken, ownerId } = require('./config');
-const { loadEmojis } = require('./emoji');
 const { connectDatabase } = require('./data/database');
 const { registerCommands, registerAll } = require('./bot/registerCommands');
 const { handleMessage } = require('./bot/events/messageCreate');
@@ -16,7 +15,6 @@ const { loadScamImages } = require('./features/scamdetect');
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
-  await loadEmojis(readyClient);
   await registerAll(readyClient.guilds.cache);
   loadScamImages().catch((error) => {
     console.error('Unable to load scam reference images:', error.message);
