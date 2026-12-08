@@ -1,12 +1,14 @@
 /**
- * All interactions pass through here: the settings panel first, then the slash
- * command registry. Errors get one friendly reply instead of a crash.
+ * All interactions pass through here: the settings panel and Temp VC panel
+ * first, then the slash command registry. Errors get one friendly reply
+ * instead of a crash.
  *
  * Anything that took noticeably long is logged, so a slow host or a saturated
  * event loop is visible in the logs instead of only showing up as Discord's
  * "didn't respond in time" message.
  */
 const { handleSettingsInteraction } = require('../../panels/settings');
+const { handleTempVcInteraction } = require('../../features/tempvc/panel');
 const { commandMap } = require('../../commands');
 
 const SLOW_QUEUE_MS = 400;
@@ -24,6 +26,7 @@ async function handleInteraction(interaction) {
 
   try {
     if (await handleSettingsInteraction(interaction)) return;
+    if (await handleTempVcInteraction(interaction)) return;
     if (!interaction.isChatInputCommand()) return;
 
     const command = commandMap.get(interaction.commandName);

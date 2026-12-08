@@ -1,0 +1,430 @@
+/**
+ * Lifecycle orchestrator for temporary voice channels: hub join creation,
+ * empty-room cleanup, manual deletion cleanup, and startup reconciliation.
+ */
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
+const {
+  hydrateTempVcs,
+  getTempVc,
+  findOwnerTempVc,
+  saveTempVc,
+  removeTempVc
+} = require('../../data/tempVoice');
+const { formatTempVcName } = require('./naming');
+const { buildInitialOverwrites } = require('./permissions');
+const { buildPanelPayload, clearRenameHistory } = require('./panel');
+
+const CREATION_COOLDOWN_MS = 5_000;
+
+/** `${guildId}:${userId}` while a hub-join creation flow is in flight */
+const pendingCreations = new Set();
+/** channelId while a temp VC deletion is in flight */
+const pendingDeletions = new Set();
+/** `${guildId}:${userId}` -> timestamp of last successful temp VC creation */
+const creationCooldowns = new Map();
+
+function isCategoryChannel(channel) {
+  return Boolean(
+    channel && (channel.type === undefined || channel.type === ChannelType.GuildCategory)
+  );
+}
+
+async function resolveChannel(guild, channelId) {
+  if (!guild?.channels || !channelId) return null;
+  return (
+    guild.channels.cache?.get(channelId) ||
+    (await guild.channels.fetch?.(channelId).catch(() => null)) ||
+    null
+  );
+}
+
+async function safeDeleteChannel(channel, reason) {
+  if (!channel || typeof channel.delete !== 'function') return true;
+  try {
+    await channel.delete(reason);
+    return true;
+  } catch (error) {
+    if (error?.code === 10003) return true;
+    console.warn('[TempVC] Failed to delete temp VC:', error?.message || error);
+    return false;
+  }
+}
+
+async function deleteTrackedTempVc(channelId, channel, reason) {
+  if (!channelId || pendingDeletions.has(channelId)) return;
+  pendingDeletions.add(channelId);
+  try {
+    const deleted = await safeDeleteChannel(channel, reason);
+    if (!deleted) return;
+    await removeTempVc(channelId);
+    clearRenameHistory(channelId);
+  } finally {
+    pendingDeletions.delete(channelId);
+  }
+}
+
+/**
+ * Counts active non-bot members in a voice channel, reading `guild.voiceStates.cache`
+ * first so uncached guild members still count as occupying the channel.
+ */
+function countActiveNonBotMembers(guild, channel) {
+  if (!channel) return 0;
+
+  const voiceStates = guild?.voiceStates?.cache;
+  if (voiceStates && typeof voiceStates.values === 'function') {
+    let count = 0;
+    for (const state of voiceStates.values()) {
+      if (state?.channelId !== channel.id) continue;
+      const member = state.member ?? guild?.members?.cache?.get?.(state.id) ?? null;
+      if (!member?.user?.bot) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  const members = channel.members;
+  if (members && typeof members.values === 'function') {
+    let count = 0;
+    for (const member of members.values()) {
+      if (!member?.user?.bot) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  return 0;
+}
+
+function isMemberInChannel(member, guild, channelId) {
+  if (!member || !channelId) return false;
+  if (member.voice?.channelId !== channelId) return false;
+  const vsCache = guild?.voiceStates?.cache;
+  if (vsCache?.has?.(member.id)) {
+    return vsCache.get(member.id)?.channelId === channelId;
+  }
+  return true;
+}
+
+async function resolveSpawnTarget(guild, settings, hubChannel) {
+  if (settings.tempVcCategoryId) {
+    const configured = await resolveChannel(guild, settings.tempVcCategoryId);
+    if (isCategoryChannel(configured)) {
+      return { parentId: configured.id, category: configured };
+    }
+  }
+
+  const parentId = hubChannel?.parentId ?? hubChannel?.parent?.id ?? null;
+  if (!parentId) return { parentId: null, category: null };
+
+  const parentObj = isCategoryChannel(hubChannel?.parent)
+    ? hubChannel.parent
+    : await resolveChannel(guild, parentId);
+  const category = isCategoryChannel(parentObj) ? parentObj : null;
+  return { parentId, category };
+}
+
+function hasRequiredBotPermissions(guild, category) {
+  const botUserId = guild.client?.user?.id || guild.members?.me?.id || null;
+  const me = guild.members?.me || (botUserId ? guild.members?.cache?.get?.(botUserId) : null);
+  if (!me) return true;
+
+  const perms =
+    category && typeof category.permissionsFor === 'function'
+      ? category.permissionsFor(me)
+      : me.permissions;
+  if (!perms) return true;
+
+  return (
+    perms.has(PermissionFlagsBits.ManageChannels) &&
+    perms.has(PermissionFlagsBits.MoveMembers)
+  );
+}
+
+async function postControlPanel(createdChannel, savedRecord) {
+  if (typeof createdChannel?.send !== 'function') return;
+
+  try {
+    const panelMessage = await createdChannel.send(buildPanelPayload(createdChannel, savedRecord));
+    if (
+      panelMessage?.id &&
+      !pendingDeletions.has(createdChannel.id) &&
+      (await getTempVc(createdChannel.id))
+    ) {
+      await saveTempVc({ ...savedRecord, panelMessageId: panelMessage.id });
+    }
+  } catch (error) {
+    if (error?.code === 10003) {
+      await removeTempVc(createdChannel.id).catch(() => {});
+      clearRenameHistory(createdChannel.id);
+    } else {
+      console.warn('[TempVC] Failed to post control panel:', error?.message || error);
+    }
+  }
+}
+
+async function redirectToExistingTempVc(member, guild, hubChannelId, existing) {
+  const existingChannel = await resolveChannel(guild, existing.channelId);
+  if (!existingChannel) {
+    await removeTempVc(existing.channelId);
+    clearRenameHistory(existing.channelId);
+    return false;
+  }
+
+  if (!isMemberInChannel(member, guild, hubChannelId)) {
+    return true;
+  }
+
+  try {
+    await member.voice?.setChannel?.(existingChannel);
+  } catch (error) {
+    if (error?.code === 10003) {
+      await removeTempVc(existing.channelId).catch(() => {});
+      clearRenameHistory(existing.channelId);
+      return false;
+    }
+    if (error?.code !== 40032) {
+      console.warn('[TempVC] Failed to move member to existing temp VC:', error?.message || error);
+    }
+  }
+  return true;
+}
+
+async function cleanupTempVcIfEmpty(oldState) {
+  const channelId = oldState?.channelId;
+  const guild = oldState?.guild;
+  if (!channelId || !guild) return;
+  if (pendingDeletions.has(channelId)) return;
+
+  const record = await getTempVc(channelId);
+  if (!record) return;
+
+  const channel = guild.channels
+    ? await resolveChannel(guild, channelId)
+    : oldState.channel || null;
+
+  if (!channel) {
+    await deleteTrackedTempVc(channelId, null, 'Temporary voice channel already missing');
+    return;
+  }
+
+  if (countActiveNonBotMembers(guild, channel) > 0) return;
+
+  await deleteTrackedTempVc(channelId, channel, 'Temporary voice channel empty');
+}
+
+async function createTempVcForMember(newState) {
+  const channelId = newState?.channelId;
+  const guild = newState?.guild;
+  const member = newState?.member;
+  if (!channelId || !guild || !member || member.user?.bot) return;
+
+  const userKey = `${guild.id}:${member.id}`;
+  if (pendingCreations.has(userKey)) return;
+
+  const settings = await getGuildSettings(guild.id);
+  if (!settings?.tempVcEnabled || settings.tempVcHubChannelId !== channelId) return;
+  if (pendingCreations.has(userKey)) return;
+
+  pendingCreations.add(userKey);
+  try {
+    const existing = await findOwnerTempVc(guild.id, member.id);
+    if (existing) {
+      const handled = await redirectToExistingTempVc(
+        member,
+        guild,
+        settings.tempVcHubChannelId,
+        existing
+      );
+      if (handled) return;
+    }
+
+    const lastCreatedAt = creationCooldowns.get(userKey);
+    if (lastCreatedAt !== undefined && Date.now() - lastCreatedAt < CREATION_COOLDOWN_MS) {
+      return;
+    }
+
+    if (!isMemberInChannel(member, guild, settings.tempVcHubChannelId)) return;
+
+    const hubChannel =
+      newState.channel || (await resolveChannel(guild, settings.tempVcHubChannelId));
+    const { parentId, category } = await resolveSpawnTarget(guild, settings, hubChannel);
+
+    if (!hasRequiredBotPermissions(guild, category)) {
+      console.warn(`[TempVC] Missing ManageChannels/MoveMembers in ${guild.name || guild.id}`);
+      return;
+    }
+
+    const botUserId = guild.client?.user?.id || guild.members?.me?.id || null;
+    const name = formatTempVcName(settings.tempVcNameTemplate, member);
+    const userLimit = Number.isInteger(settings.tempVcDefaultUserLimit)
+      ? settings.tempVcDefaultUserLimit
+      : 0;
+    const permissionOverwrites = buildInitialOverwrites({
+      category,
+      botUserId,
+      ownerId: member.id
+    });
+
+    let createdChannel;
+    try {
+      createdChannel = await guild.channels.create({
+        name,
+        type: ChannelType.GuildVoice,
+        parent: parentId,
+        userLimit,
+        permissionOverwrites
+      });
+    } catch (error) {
+      console.warn('[TempVC] Failed to create temp VC:', error?.message || error);
+      return;
+    }
+
+    const initialRecord = {
+      channelId: createdChannel.id,
+      guildId: guild.id,
+      ownerId: member.id,
+      panelMessageId: null,
+      locked: false,
+      createdAt: new Date()
+    };
+
+    let savedRecord;
+    try {
+      savedRecord = (await saveTempVc(initialRecord)) || initialRecord;
+    } catch (error) {
+      await safeDeleteChannel(createdChannel, 'Rollback temp VC after database error');
+      throw error;
+    }
+
+    if (!isMemberInChannel(member, guild, settings.tempVcHubChannelId)) {
+      await deleteTrackedTempVc(
+        createdChannel.id,
+        createdChannel,
+        'Member left hub before temp VC move'
+      );
+      return;
+    }
+
+    try {
+      await member.voice.setChannel(createdChannel);
+    } catch (error) {
+      if (error?.code !== 40032 && error?.code !== 10003) {
+        console.warn('[TempVC] Failed to move member into temp VC:', error?.message || error);
+      }
+      await deleteTrackedTempVc(
+        createdChannel.id,
+        createdChannel,
+        'Failed to move member into temp VC'
+      );
+      return;
+    }
+
+    creationCooldowns.set(userKey, Date.now());
+    await postControlPanel(createdChannel, savedRecord);
+  } finally {
+    pendingCreations.delete(userKey);
+  }
+}
+
+/**
+ * Handles Discord voice state transitions for Temp VC creation and cleanup.
+ */
+async function handleVoiceStateUpdate(oldState, newState) {
+  const oldChannelId = oldState?.channelId || null;
+  const newChannelId = newState?.channelId || null;
+  if (oldChannelId === newChannelId) return;
+
+  if (oldChannelId) {
+    await cleanupTempVcIfEmpty(oldState);
+  }
+
+  if (newChannelId) {
+    await createTempVcForMember(newState);
+  }
+}
+
+/**
+ * Cleans up DB/cache state when a tracked temp VC is manually deleted, and
+ * disables Temp VC if the guild's configured hub channel is deleted.
+ */
+async function handleChannelDelete(channel) {
+  if (!channel?.id) return;
+
+  const record = await getTempVc(channel.id);
+  if (record && !pendingDeletions.has(channel.id)) {
+    await removeTempVc(channel.id);
+    clearRenameHistory(channel.id);
+  }
+
+  const guildId = channel.guildId || channel.guild?.id;
+  if (!guildId) return;
+
+  const settings = await getGuildSettings(guildId);
+  if (settings?.tempVcHubChannelId === channel.id) {
+    await updateGuildSetting(guildId, 'tempVcEnabled', false);
+    await updateGuildSetting(guildId, 'tempVcHubChannelId', null);
+    console.log(`[TempVC] Hub channel ${channel.id} deleted in guild ${guildId}; disabled Temp VC.`);
+  }
+}
+
+/**
+ * Hydrates tracked temp VCs on startup, dropping missing entries and deleting
+ * leftover empty channels while preserving occupied ones.
+ */
+async function reconcileTempVcs(client) {
+  const records = await hydrateTempVcs();
+  if (!records?.length) return;
+
+  for (const record of records) {
+    try {
+      const guild = client?.guilds?.cache?.get(record.guildId) || null;
+      if (!guild) {
+        await removeTempVc(record.channelId);
+        clearRenameHistory(record.channelId);
+        continue;
+      }
+
+      if (guild.unavailable) continue;
+
+      const channel = await resolveChannel(guild, record.channelId);
+      if (!channel) {
+        await removeTempVc(record.channelId);
+        clearRenameHistory(record.channelId);
+        continue;
+      }
+
+      if (countActiveNonBotMembers(guild, channel) === 0) {
+        await deleteTrackedTempVc(
+          record.channelId,
+          channel,
+          'Empty temporary voice channel on startup'
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `[TempVC] Failed to reconcile channel ${record.channelId}:`,
+        error?.message || error
+      );
+    }
+  }
+}
+
+/**
+ * Resets in-memory locks and cooldown maps (primarily for tests).
+ */
+function resetTempVcRuntimeState() {
+  pendingCreations.clear();
+  pendingDeletions.clear();
+  creationCooldowns.clear();
+}
+
+module.exports = {
+  countActiveNonBotMembers,
+  handleVoiceStateUpdate,
+  handleChannelDelete,
+  reconcileTempVcs,
+  resetTempVcRuntimeState
+};
