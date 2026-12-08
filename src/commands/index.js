@@ -19,6 +19,7 @@ const emoji = require('./emoji');
 const emoji2png = require('./emoji2png');
 const sticker = require('./sticker');
 const tempchat = require('./tempchat');
+const tempvc = require('./tempvc');
 const scamcheck = require('./scamcheck');
 const vcmoveall = require('./vcmoveall');
 
@@ -33,6 +34,7 @@ const slashCommands = [
   emoji2png,
   sticker,
   tempchat,
+  tempvc,
   scamcheck,
   vcmoveall
 ];
