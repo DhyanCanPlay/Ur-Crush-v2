@@ -171,7 +171,10 @@ function buildPanelPayload(channel, record) {
     new ButtonBuilder()
       .setCustomId(`tempvc:status:${record.channelId}`)
       .setLabel('Status')
-      .setStyle(ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  const privacyRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`tempvc:lock:${record.channelId}`)
       .setLabel(record.locked ? 'Unlock' : 'Lock')
@@ -179,7 +182,11 @@ function buildPanelPayload(channel, record) {
     new ButtonBuilder()
       .setCustomId(`tempvc:ghost:${record.channelId}`)
       .setLabel(record.hidden ? 'Unhide' : 'Ghost')
-      .setStyle(record.hidden ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setStyle(record.hidden ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`tempvc:transfer:${record.channelId}`)
+      .setLabel('Transfer')
+      .setStyle(ButtonStyle.Secondary)
   );
 
   const accessRow = new ActionRowBuilder().addComponents(
@@ -194,11 +201,10 @@ function buildPanelPayload(channel, record) {
     new ButtonBuilder()
       .setCustomId(`tempvc:invite:${record.channelId}`)
       .setLabel('Invite')
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`tempvc:transfer:${record.channelId}`)
-      .setLabel('Transfer')
-      .setStyle(ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Primary)
+  );
+
+  const claimRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`tempvc:claim:${record.channelId}`)
       .setLabel('Claim')
@@ -221,7 +227,7 @@ function buildPanelPayload(channel, record) {
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
     )
-    .addActionRowComponents(roomRow, accessRow)
+    .addActionRowComponents(roomRow, privacyRow, accessRow, claimRow)
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small)
     )

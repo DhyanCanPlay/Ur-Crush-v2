@@ -317,7 +317,7 @@ test.after(() => {
   else process.env.OWNER_ID = prevOwnerId;
 });
 
-test('buildPanelPayload renders Components V2 Container with metadata and 2 balanced 5-button rows', () => {
+test('buildPanelPayload renders Components V2 Container with metadata and max 3 buttons per row', () => {
   const unlockedRecord = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: false, hidden: false });
   const channel = makeChannel({ id: 'vc-1', name: 'Chill Lounge', userLimit: 0 });
 
@@ -332,9 +332,12 @@ test('buildPanelPayload renders Components V2 Container with metadata and 2 bala
   assert.match(v2.joinedText, /Unlimited/);
   assert.match(v2.joinedText, /Claim/);
 
-  assert.equal(v2.rows.length, 2);
-  assert.equal(v2.rows[0].length, 5);
-  assert.equal(v2.rows[1].length, 5);
+  assert.equal(v2.rows.length, 4);
+  assert.deepEqual(
+    v2.rows.map((r) => r.length),
+    [3, 3, 3, 1]
+  );
+  assert.ok(v2.rows.every((r) => r.length <= 3));
   assert.equal(v2.selects.length, 0);
   assert.equal(v2.buttons.length, 10);
   assert.deepEqual(
@@ -345,10 +348,10 @@ test('buildPanelPayload renders Components V2 Container with metadata and 2 bala
       { custom_id: 'tempvc:status:vc-1', label: 'Status', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:lock:vc-1', label: 'Lock', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:ghost:vc-1', label: 'Ghost', style: ButtonStyle.Secondary },
+      { custom_id: 'tempvc:transfer:vc-1', label: 'Transfer', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:permit:vc-1', label: 'Permit', style: ButtonStyle.Success },
       { custom_id: 'tempvc:reject:vc-1', label: 'Reject', style: ButtonStyle.Danger },
       { custom_id: 'tempvc:invite:vc-1', label: 'Invite', style: ButtonStyle.Primary },
-      { custom_id: 'tempvc:transfer:vc-1', label: 'Transfer', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:claim:vc-1', label: 'Claim', style: ButtonStyle.Secondary }
     ]
   );

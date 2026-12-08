@@ -230,7 +230,7 @@ function parseSetting(key, value) {
   }
 
   if (definition.type === 'hubs') {
-    throw new Error(`"${key}" can only be changed via /tempvc hub or /settings -> Temp VC.`);
+    throw new Error(`"${key}" can only be changed via /tempvc setup or /settings -> Temp VC.`);
   }
 
   return value;

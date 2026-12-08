@@ -9,6 +9,7 @@
  */
 const { handleSettingsInteraction } = require('../../panels/settings');
 const { handleTempVcInteraction } = require('../../features/tempvc/panel');
+const { handleTempVcSetupInteraction } = require('../../features/tempvc/setupPanel');
 const { commandMap } = require('../../commands');
 
 const SLOW_QUEUE_MS = 400;
@@ -26,6 +27,7 @@ async function handleInteraction(interaction) {
 
   try {
     if (await handleSettingsInteraction(interaction)) return;
+    if (await handleTempVcSetupInteraction(interaction)) return;
     if (await handleTempVcInteraction(interaction)) return;
     if (!interaction.isChatInputCommand()) return;
 
