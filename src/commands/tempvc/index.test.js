@@ -57,15 +57,20 @@ function makeInteraction({
   memberPermissions = new PermissionsBitField([PermissionFlagsBits.ManageGuild]),
   botPermissions = new PermissionsBitField([
     PermissionFlagsBits.ManageChannels,
-    PermissionFlagsBits.MoveMembers
+    PermissionFlagsBits.MoveMembers,
+    PermissionFlagsBits.ManageRoles
   ]),
   subcommand,
   channels = {},
   strings = {},
-  integers = {}
+  integers = {},
+  onCreateChannel = null,
+  events = null
 }) {
   const replies = [];
+  const calls = [];
   const createdChannels = [];
+  const createdChannelObjects = [];
   let nextChannelNum = 100;
 
   const guild = inGuild
@@ -76,26 +81,37 @@ function makeInteraction({
         },
         channels: {
           create: async (options) => {
+            if (events) events.push(`create:${options.name}`);
+            if (onCreateChannel) await onCreateChannel(options);
             nextChannelNum += 1;
+            const deletedReasons = [];
             const created = {
               id: `created-${nextChannelNum}`,
               name: options.name,
               type: options.type,
-              parentId: options.parent || null
+              parentId: options.parent || null,
+              deletedReasons,
+              delete: async (reason) => {
+                deletedReasons.push(reason);
+                if (events) events.push(`delete:${options.name}`);
+              }
             };
             createdChannels.push(options);
+            createdChannelObjects.push(created);
             return created;
           }
         }
       }
     : null;
 
-  return {
+  const interaction = {
     guildId: inGuild ? guildId : null,
     user: { id: userId },
     inGuild: () => inGuild,
     memberPermissions,
     guild,
+    deferred: false,
+    replied: false,
     options: {
       getSubcommand: () => subcommand,
       getChannel: (name) => channels[name] ?? null,
@@ -103,11 +119,35 @@ function makeInteraction({
       getInteger: (name) => (name in integers ? integers[name] : null)
     },
     reply: async (payload) => {
+      if (interaction.deferred || interaction.replied) {
+        throw new Error('Interaction has already been acknowledged.');
+      }
+      interaction.replied = true;
+      if (events) events.push('reply');
       replies.push(payload);
+      calls.push({ type: 'reply', payload });
+    },
+    deferReply: async (payload) => {
+      if (interaction.deferred || interaction.replied) {
+        throw new Error('Interaction has already been acknowledged.');
+      }
+      interaction.deferred = true;
+      if (events) events.push('deferReply');
+      calls.push({ type: 'deferReply', payload });
+    },
+    editReply: async (payload) => {
+      if (!interaction.deferred && !interaction.replied) {
+        throw new Error('Interaction has not been deferred or replied to.');
+      }
+      if (events) events.push('editReply');
+      calls.push({ type: 'editReply', payload });
     },
     replies,
-    createdChannels
+    calls,
+    createdChannels,
+    createdChannelObjects
   };
+  return interaction;
 }
 
 test('command metadata and registry registration', () => {
@@ -152,7 +192,8 @@ test('unauthorized member without ManageGuild gets ephemeral denial', async () =
 
 test('/tempvc setup with no options creates Temp Voice category and Join to Create hub VC', async () => {
   resetStubs();
-  const interaction = makeInteraction({ subcommand: 'setup' });
+  const events = [];
+  const interaction = makeInteraction({ subcommand: 'setup', events });
 
   await execute(interaction);
 
@@ -168,10 +209,11 @@ test('/tempvc setup with no options creates Temp Voice category and Join to Crea
   assert.equal(settings.tempVcCategoryId, 'created-101');
   assert.equal(settings.tempVcHubChannelId, 'created-102');
 
-  assert.equal(interaction.replies.length, 1);
-  assert.equal(interaction.replies[0].ephemeral, true);
-  assert.match(interaction.replies[0].content, /<#created-102>/);
-  assert.match(interaction.replies[0].content, /<#created-101>/);
+  assert.deepEqual(events, ['deferReply', 'create:Temp Voice', 'create:Join to Create', 'editReply']);
+  assert.deepEqual(interaction.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(interaction.calls[1].type, 'editReply');
+  assert.match(interaction.calls[1].payload.content, /<#created-102>/);
+  assert.match(interaction.calls[1].payload.content, /<#created-101>/);
 });
 
 test('/tempvc setup with existing category and no hub creates only the hub VC in that category', async () => {
@@ -194,6 +236,8 @@ test('/tempvc setup with existing category and no hub creates only the hub VC in
   assert.equal(settings.tempVcEnabled, true);
   assert.equal(settings.tempVcCategoryId, 'cat-55');
   assert.equal(settings.tempVcHubChannelId, 'created-101');
+  assert.equal(interaction.calls[0].type, 'deferReply');
+  assert.equal(interaction.calls[1].type, 'editReply');
 });
 
 test('/tempvc setup with existing hub binds without creating channels and applies options', async () => {
@@ -222,19 +266,22 @@ test('/tempvc setup with existing hub binds without creating channels and applie
   assert.equal(settings.tempVcNameTemplate, 'Room: {user}');
   assert.equal(settings.tempVcDefaultUserLimit, 5);
 
-  assert.equal(interaction.replies.length, 1);
-  assert.equal(interaction.replies[0].ephemeral, true);
-  assert.match(interaction.replies[0].content, /<#hub-99>/);
-  assert.match(interaction.replies[0].content, /<#cat-42>/);
-  assert.match(interaction.replies[0].content, /Room: \{user\}/);
-  assert.match(interaction.replies[0].content, /5/);
+  assert.deepEqual(interaction.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(interaction.calls[1].type, 'editReply');
+  assert.match(interaction.calls[1].payload.content, /<#hub-99>/);
+  assert.match(interaction.calls[1].payload.content, /<#cat-42>/);
+  assert.match(interaction.calls[1].payload.content, /Room: \{user\}/);
+  assert.match(interaction.calls[1].payload.content, /5/);
 });
 
-test('/tempvc setup refuses cleanly when bot lacks ManageChannels or MoveMembers', async () => {
+test('/tempvc setup refuses cleanly when bot lacks ManageChannels, MoveMembers, or ManageRoles', async () => {
   resetStubs();
   const interaction = makeInteraction({
     subcommand: 'setup',
-    botPermissions: new PermissionsBitField([PermissionFlagsBits.ManageChannels])
+    botPermissions: new PermissionsBitField([
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.ManageRoles
+    ])
   });
 
   await execute(interaction);
@@ -244,6 +291,86 @@ test('/tempvc setup refuses cleanly when bot lacks ManageChannels or MoveMembers
   assert.equal(interaction.replies.length, 1);
   assert.equal(interaction.replies[0].ephemeral, true);
   assert.match(interaction.replies[0].content, /Move Members/i);
+
+  resetStubs();
+  const missingManageRoles = makeInteraction({
+    subcommand: 'setup',
+    botPermissions: new PermissionsBitField([
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.MoveMembers
+    ])
+  });
+
+  await execute(missingManageRoles);
+
+  assert.equal(missingManageRoles.createdChannels.length, 0);
+  assert.equal(updateCalls.length, 0);
+  assert.equal(missingManageRoles.replies.length, 1);
+  assert.equal(missingManageRoles.replies[0].ephemeral, true);
+  assert.match(missingManageRoles.replies[0].content, /Manage Roles/i);
+});
+
+test('/tempvc setup checks category-level permissionsFor(me) when category is provided', async () => {
+  resetStubs();
+  const interaction = makeInteraction({
+    subcommand: 'setup',
+    botPermissions: new PermissionsBitField([
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.MoveMembers,
+      PermissionFlagsBits.ManageRoles
+    ]),
+    channels: {
+      category: {
+        id: 'cat-restricted',
+        type: ChannelType.GuildCategory,
+        permissionsFor: () =>
+          new PermissionsBitField([
+            PermissionFlagsBits.ManageChannels,
+            PermissionFlagsBits.MoveMembers
+          ])
+      }
+    }
+  });
+
+  await execute(interaction);
+
+  assert.equal(interaction.createdChannels.length, 0);
+  assert.equal(updateCalls.length, 0);
+  assert.equal(interaction.calls.length, 1);
+  assert.equal(interaction.calls[0].type, 'reply');
+  assert.equal(interaction.calls[0].payload.ephemeral, true);
+  assert.match(interaction.calls[0].payload.content, /Manage Roles/i);
+});
+
+test('/tempvc setup rolls back auto-created Temp Voice category when Join to Create creation fails', async (t) => {
+  resetStubs();
+  t.mock.method(console, 'warn', () => {});
+  const events = [];
+  const interaction = makeInteraction({
+    subcommand: 'setup',
+    events,
+    onCreateChannel: async (options) => {
+      if (options.type === ChannelType.GuildVoice) {
+        throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+      }
+    }
+  });
+
+  await execute(interaction);
+
+  assert.equal(interaction.createdChannelObjects.length, 1);
+  assert.deepEqual(interaction.createdChannelObjects[0].deletedReasons, [
+    'Rollback failed Temp VC setup'
+  ]);
+  assert.equal(updateCalls.length, 0);
+  assert.deepEqual(events, [
+    'deferReply',
+    'create:Temp Voice',
+    'create:Join to Create',
+    'delete:Temp Voice',
+    'editReply'
+  ]);
+  assert.match(interaction.calls[1].payload.content, /Failed to create the \*\*Join to Create\*\*/);
 });
 
 test('/tempvc setup refuses when bot permissions object is missing', async () => {
@@ -261,6 +388,7 @@ test('/tempvc setup refuses when bot permissions object is missing', async () =>
   assert.equal(interaction.replies[0].ephemeral, true);
   assert.match(interaction.replies[0].content, /Manage Channels/i);
   assert.match(interaction.replies[0].content, /Move Members/i);
+  assert.match(interaction.replies[0].content, /Manage Roles/i);
 });
 
 test('/tempvc setup validates name_template and user_limit before creating channels', async () => {
@@ -377,7 +505,7 @@ test('/tempvc config requires at least one option', async () => {
   );
 });
 
-test('/tempvc config validates and saves name_template and user_limit', async () => {
+test('/tempvc config defers ephemerally, validates and saves name_template and user_limit', async () => {
   resetStubs();
   const interaction = makeInteraction({
     subcommand: 'config',
@@ -390,10 +518,10 @@ test('/tempvc config validates and saves name_template and user_limit', async ()
   const settings = effectiveSettings('guild-1');
   assert.equal(settings.tempVcNameTemplate, 'Chill ({user})');
   assert.equal(settings.tempVcDefaultUserLimit, 8);
-  assert.equal(interaction.replies.length, 1);
-  assert.equal(interaction.replies[0].ephemeral, true);
-  assert.match(interaction.replies[0].content, /Chill \(\{user\}\)/);
-  assert.match(interaction.replies[0].content, /8/);
+  assert.deepEqual(interaction.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(interaction.calls[1].type, 'editReply');
+  assert.match(interaction.calls[1].payload.content, /Chill \(\{user\}\)/);
+  assert.match(interaction.calls[1].payload.content, /8/);
 });
 
 test('/tempvc config rejects invalid values without saving partial updates', async () => {

@@ -17,13 +17,13 @@ const { handleChannelDelete, reconcileTempVcs } = require('./features/tempvc');
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
-  await registerAll(readyClient.guilds.cache);
-  loadScamImages().catch((error) => {
-    console.error('Unable to load scam reference images:', error.message);
-  });
   reconcileTempVcs(readyClient).catch((error) => {
     console.error('Unable to reconcile temp VCs:', error);
   });
+  loadScamImages().catch((error) => {
+    console.error('Unable to load scam reference images:', error.message);
+  });
+  await registerAll(readyClient.guilds.cache);
 });
 
 client.on(Events.GuildCreate, (guild) => {

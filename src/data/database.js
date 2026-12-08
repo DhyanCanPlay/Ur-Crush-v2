@@ -196,6 +196,14 @@ async function saveTempVoiceChannel(record) {
   );
 }
 
+async function updateTempVoicePanelMessage(channelId, panelMessageId) {
+  const { rowCount } = await pool.query(
+    'UPDATE temp_voice_channels SET panel_message_id = $2 WHERE channel_id = $1',
+    [channelId, panelMessageId ?? null]
+  );
+  return rowCount > 0;
+}
+
 async function deleteTempVoiceChannel(channelId) {
   await pool.query('DELETE FROM temp_voice_channels WHERE channel_id = $1', [channelId]);
 }
@@ -216,5 +224,6 @@ module.exports = {
   getTempVoiceChannel,
   listTempVoiceChannels,
   saveTempVoiceChannel,
+  updateTempVoicePanelMessage,
   deleteTempVoiceChannel
 };

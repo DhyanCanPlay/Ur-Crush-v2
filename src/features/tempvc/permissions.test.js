@@ -222,6 +222,82 @@ test('buildInitialOverwrites handles null category cleanly', () => {
   );
 });
 
+test('buildInitialOverwrites filters cloned overwrites and BOT_OVERWRITE_PERMISSIONS for non-Administrator bots while preserving all for Administrators', () => {
+  const category = {
+    permissionOverwrites: {
+      cache: new Collection([
+        [
+          'role-mod',
+          {
+            id: 'role-mod',
+            type: OverwriteType.Role,
+            allow: new PermissionsBitField([
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.ManageRoles,
+              PermissionFlagsBits.ManageWebhooks
+            ]),
+            deny: new PermissionsBitField([
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ManageChannels,
+              PermissionFlagsBits.PrioritySpeaker
+            ])
+          }
+        ]
+      ])
+    }
+  };
+
+  // Non-admin bot holds ViewChannel, ManageChannels, MoveMembers, ManageRoles (lacks SendMessages, Connect, ManageWebhooks, PrioritySpeaker)
+  const nonAdminOverwrites = buildInitialOverwrites({
+    category,
+    botUserId: 'bot-1',
+    ownerId: 'owner-1',
+    botPerms: new PermissionsBitField([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.MoveMembers,
+      PermissionFlagsBits.ManageRoles
+    ])
+  });
+
+  const modEntry = nonAdminOverwrites.find((o) => o.id === 'role-mod');
+  const modAllow = new PermissionsBitField(modEntry.allow);
+  const modDeny = new PermissionsBitField(modEntry.deny);
+  assert.equal(modAllow.has(PermissionFlagsBits.ViewChannel), true);
+  assert.equal(modAllow.has(PermissionFlagsBits.ManageRoles), false);
+  assert.equal(modAllow.has(PermissionFlagsBits.ManageWebhooks), false);
+  assert.equal(modDeny.has(PermissionFlagsBits.ManageChannels), true);
+  assert.equal(modDeny.has(PermissionFlagsBits.SendMessages), false);
+  assert.equal(modDeny.has(PermissionFlagsBits.PrioritySpeaker), false);
+
+  const botEntry = nonAdminOverwrites.find((o) => o.id === 'bot-1');
+  const botAllow = new PermissionsBitField(botEntry.allow);
+  assert.equal(botAllow.has(PermissionFlagsBits.ViewChannel), true);
+  assert.equal(botAllow.has(PermissionFlagsBits.ManageChannels), true);
+  assert.equal(botAllow.has(PermissionFlagsBits.MoveMembers), true);
+  assert.equal(botAllow.has(PermissionFlagsBits.Connect), false);
+  assert.equal(botAllow.has(PermissionFlagsBits.SendMessages), false);
+
+  // Administrator bot preserves all inherited bits (including ManageRoles) and full BOT_OVERWRITE_PERMISSIONS
+  const adminOverwrites = buildInitialOverwrites({
+    category,
+    botUserId: 'bot-1',
+    ownerId: 'owner-1',
+    botPerms: new PermissionsBitField([PermissionFlagsBits.Administrator])
+  });
+
+  const adminModEntry = adminOverwrites.find((o) => o.id === 'role-mod');
+  const adminModAllow = new PermissionsBitField(adminModEntry.allow);
+  assert.equal(adminModAllow.has(PermissionFlagsBits.ManageRoles), true);
+  assert.equal(adminModAllow.has(PermissionFlagsBits.ManageWebhooks), true);
+
+  const adminBotAllow = new PermissionsBitField(
+    adminOverwrites.find((o) => o.id === 'bot-1').allow
+  );
+  assert.equal(adminBotAllow.has(PermissionFlagsBits.SendMessages), true);
+  assert.equal(adminBotAllow.has(PermissionFlagsBits.Connect), true);
+});
+
 test('applyLockState locks and unlocks channel permissions correctly', async () => {
   const calls = [];
   const channel = {

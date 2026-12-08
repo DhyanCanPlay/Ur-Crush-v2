@@ -13,7 +13,7 @@ const {
   TextInputStyle,
   UserSelectMenuBuilder
 } = require('discord.js');
-const { getTempVc, saveTempVc } = require('../../data/tempVoice');
+const { getTempVc, saveTempVc, removeTempVc } = require('../../data/tempVoice');
 const { MAX_CHANNEL_NAME_LENGTH, sanitizeChannelName } = require('./naming');
 const { applyLockState, canManageTempVc, canRejectTarget } = require('./permissions');
 const E = require('../../emoji');
@@ -248,6 +248,24 @@ function withChannelMetadata(channel, updatedChannel, patch) {
   };
 }
 
+async function evictStaleTempVc(channelId) {
+  await removeTempVc(channelId).catch(() => {});
+  clearRenameHistory(channelId);
+}
+
+async function handleDiscordActionError(error, channelId, respond, missingPermissionMessage) {
+  if (error?.code === 10003) {
+    await evictStaleTempVc(channelId);
+    await respond('This temporary voice channel no longer exists.');
+    return true;
+  }
+  if (error?.code === 50013) {
+    await respond(missingPermissionMessage);
+    return true;
+  }
+  return false;
+}
+
 async function handleButton(interaction, action, channel, record) {
   const { channelId } = record;
 
@@ -284,7 +302,18 @@ async function handleButton(interaction, action, channel, record) {
   if (action === 'lock') {
     await interaction.deferUpdate();
     const nextLocked = !record.locked;
-    await applyLockState(channel, record, nextLocked, interaction.client?.user?.id || null);
+    try {
+      await applyLockState(channel, record, nextLocked, interaction.client?.user?.id || null);
+    } catch (error) {
+      const handled = await handleDiscordActionError(
+        error,
+        channelId,
+        (content) => interaction.followUp({ content, ephemeral: true }),
+        'I am missing permissions to lock or unlock this voice channel (check **Manage Channels** and **Manage Permissions**).'
+      );
+      if (handled) return true;
+      throw error;
+    }
     const updated = await saveTempVc({ ...record, locked: nextLocked });
     await interaction.editReply(buildPanelPayload(channel, updated));
     return true;
@@ -313,64 +342,96 @@ async function handleButton(interaction, action, channel, record) {
   return false;
 }
 
-async function handleModal(interaction, action, channel, record) {
+async function handleRenameModal(interaction, channel, record) {
   const { channelId } = record;
-
-  if (action === 'rename') {
-    const clean = sanitizeChannelName(interaction.fields.getTextInputValue('name'));
-    if (!clean) {
-      await interaction.reply({
-        content: 'Please enter a valid channel name (1–100 characters).',
-        ephemeral: true
-      });
-      return true;
-    }
-
-    if (await replyIfRenameRateLimited(interaction, channelId)) return true;
-
-    const updatedChannel = await channel.setName(clean);
-    recordRename(channelId);
-
-    const viewChannel = withChannelMetadata(channel, updatedChannel, { name: clean });
-    await refreshPanelMessage(viewChannel, record);
-
+  const clean = sanitizeChannelName(interaction.fields.getTextInputValue('name'));
+  if (!clean) {
     await interaction.reply({
-      content: `Renamed voice channel to **${clean}**.`,
+      content: 'Please enter a valid channel name (1–100 characters).',
       ephemeral: true
     });
     return true;
   }
 
-  if (action === 'limit') {
-    const raw = interaction.fields.getTextInputValue('limit').trim();
-    const limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(limit) || limit < 0 || limit > 99) {
-      await interaction.reply({
-        content: 'Please enter a whole number between `0` (unlimited) and `99`.',
-        ephemeral: true
-      });
-      return true;
-    }
+  if (await replyIfRenameRateLimited(interaction, channelId)) return true;
 
-    const updatedChannel = await channel.setUserLimit(limit);
-    const viewChannel = withChannelMetadata(channel, updatedChannel, { userLimit: limit });
-    await refreshPanelMessage(viewChannel, record);
+  await interaction.deferReply({ ephemeral: true });
 
+  let updatedChannel;
+  try {
+    updatedChannel = await channel.setName(clean);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      channelId,
+      (content) => interaction.editReply({ content }),
+      'I am missing permissions to rename this voice channel (check **Manage Channels**).'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  recordRename(channelId);
+
+  const viewChannel = withChannelMetadata(channel, updatedChannel, { name: clean });
+  await refreshPanelMessage(viewChannel, record);
+
+  await interaction.editReply({
+    content: `Renamed voice channel to **${clean}**.`
+  });
+  return true;
+}
+
+async function handleLimitModal(interaction, channel, record) {
+  const { channelId } = record;
+  const raw = interaction.fields.getTextInputValue('limit').trim();
+  const limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(limit) || limit < 0 || limit > 99) {
     await interaction.reply({
-      content: limit === 0 ? 'User limit removed (Unlimited).' : `User limit set to **${limit}**.`,
+      content: 'Please enter a whole number between `0` (unlimited) and `99`.',
       ephemeral: true
     });
     return true;
   }
 
+  await interaction.deferReply({ ephemeral: true });
+
+  let updatedChannel;
+  try {
+    updatedChannel = await channel.setUserLimit(limit);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      channelId,
+      (content) => interaction.editReply({ content }),
+      'I am missing permissions to update the user limit (check **Manage Channels**).'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const viewChannel = withChannelMetadata(channel, updatedChannel, { userLimit: limit });
+  await refreshPanelMessage(viewChannel, record);
+
+  await interaction.editReply({
+    content: limit === 0 ? 'User limit removed (Unlimited).' : `User limit set to **${limit}**.`
+  });
+  return true;
+}
+
+async function handleModal(interaction, action, channel, record) {
+  if (action === 'rename') return handleRenameModal(interaction, channel, record);
+  if (action === 'limit') return handleLimitModal(interaction, channel, record);
   return false;
 }
 
-async function handlePermitSelect(interaction, channel) {
+async function handlePermitSelect(interaction, channel, record) {
   await interaction.deferReply({ ephemeral: true });
 
+  const channelId = record?.channelId || channel.id;
   const permitted = [];
   const failed = [];
+  let missingOverwritePermissions = false;
 
   for (const userId of interaction.values || []) {
     try {
@@ -381,8 +442,28 @@ async function handlePermitSelect(interaction, channel) {
       );
       permitted.push(`<@${userId}>`);
     } catch (error) {
-      failed.push(`<@${userId}> (${error?.message || 'Permission error'})`);
+      if (error?.code === 10003) {
+        await evictStaleTempVc(channelId);
+        await interaction.editReply({
+          content: 'This temporary voice channel no longer exists.'
+        });
+        return true;
+      }
+      if (error?.code === 50013) {
+        missingOverwritePermissions = true;
+        failed.push(`<@${userId}> (missing Manage Permissions)`);
+      } else {
+        failed.push(`<@${userId}> (${error?.message || 'Permission error'})`);
+      }
     }
+  }
+
+  if (missingOverwritePermissions && !permitted.length) {
+    await interaction.editReply({
+      content:
+        'I am missing permissions to permit users in this voice channel (check **Manage Permissions**).'
+    });
+    return true;
   }
 
   const parts = [];
@@ -400,7 +481,9 @@ async function handleRejectSelect(interaction, channel, record) {
 
   const botUserId = interaction.client?.user?.id || null;
   const rejected = [];
+  const disconnectFailed = [];
   const skipped = [];
+  let missingOverwritePermissions = false;
 
   for (const userId of interaction.values || []) {
     const member =
@@ -421,21 +504,60 @@ async function handleRejectSelect(interaction, channel, record) {
         { type: OverwriteType.Member }
       );
     } catch (error) {
-      skipped.push(`<@${userId}> (${error?.message || 'Permission error'})`);
+      if (error?.code === 10003) {
+        await evictStaleTempVc(record.channelId);
+        await interaction.editReply({
+          content: 'This temporary voice channel no longer exists.'
+        });
+        return true;
+      }
+      if (error?.code === 50013) {
+        missingOverwritePermissions = true;
+        skipped.push(`<@${userId}> (missing Manage Permissions)`);
+      } else {
+        skipped.push(`<@${userId}> (${error?.message || 'Permission error'})`);
+      }
       continue;
     }
 
     if (member.voice?.channelId === record.channelId && typeof member.voice.disconnect === 'function') {
-      await member.voice
-        .disconnect('Rejected from temporary voice channel')
-        .catch(() => {});
+      try {
+        await member.voice.disconnect('Rejected from temporary voice channel');
+      } catch (error) {
+        if (error?.code !== 40032 && error?.code !== 10003) {
+          console.warn(
+            `[TempVC] Failed to disconnect rejected user ${userId} from ${record.channelId}:`,
+            error?.message || error
+          );
+          disconnectFailed.push(`<@${userId}>`);
+          continue;
+        }
+      }
     }
 
     rejected.push(`<@${userId}>`);
   }
 
+  if (
+    missingOverwritePermissions &&
+    !rejected.length &&
+    !disconnectFailed.length &&
+    skipped.every((entry) => entry.includes('missing Manage Permissions'))
+  ) {
+    await interaction.editReply({
+      content:
+        'I am missing permissions to reject users from this voice channel (check **Manage Permissions**).'
+    });
+    return true;
+  }
+
   const lines = [];
   if (rejected.length) lines.push(`Rejected ${rejected.join(', ')} from this voice channel.`);
+  if (disconnectFailed.length) {
+    lines.push(
+      `Denied access for ${disconnectFailed.join(', ')}, but could not disconnect them (missing Move Members permission).`
+    );
+  }
   if (skipped.length) lines.push(`Skipped: ${skipped.join('; ')}`);
 
   await interaction.editReply({
@@ -454,11 +576,26 @@ async function handleTempVcInteraction(interaction) {
 
   const { kind, action, channelId } = parsed;
   const record = await getTempVc(channelId);
-  const channel = record
-    ? interaction.guild?.channels?.cache?.get(channelId) ||
-      (await interaction.guild?.channels?.fetch?.(channelId).catch(() => null)) ||
-      null
-    : null;
+  let channel = null;
+  let channelMissing = false;
+
+  if (record) {
+    channel = interaction.guild?.channels?.cache?.get(channelId) || null;
+    if (!channel && typeof interaction.guild?.channels?.fetch === 'function') {
+      try {
+        channel = (await interaction.guild.channels.fetch(channelId)) || null;
+        if (!channel) channelMissing = true;
+      } catch (error) {
+        if (error?.code === 10003) channelMissing = true;
+      }
+    } else if (!channel && interaction.guild?.channels) {
+      channelMissing = true;
+    }
+  }
+
+  if (record && !channel && channelMissing) {
+    await evictStaleTempVc(channelId);
+  }
 
   if (!record || !channel) {
     await interaction.reply({
@@ -479,7 +616,7 @@ async function handleTempVcInteraction(interaction) {
   if (kind === 'button') return handleButton(interaction, action, channel, record);
   if (kind === 'modal') return handleModal(interaction, action, channel, record);
   if (kind === 'select') {
-    if (action === 'permit') return handlePermitSelect(interaction, channel);
+    if (action === 'permit') return handlePermitSelect(interaction, channel, record);
     if (action === 'reject') return handleRejectSelect(interaction, channel, record);
   }
 

@@ -31,13 +31,19 @@ require.cache[databasePath] = {
     saveTempVoiceChannel: async (record) => {
       storedRows.set(record.channelId, structuredClone(record));
     },
+    updateTempVoicePanelMessage: async (channelId, panelMessageId) => {
+      const row = storedRows.get(channelId);
+      if (!row) return false;
+      row.panelMessageId = panelMessageId ?? null;
+      return true;
+    },
     deleteTempVoiceChannel: async (channelId) => {
       storedRows.delete(channelId);
     }
   }
 };
 
-const { clearTempVcCache, saveTempVc } = require('../../data/tempVoice');
+const { clearTempVcCache, getTempVc, saveTempVc } = require('../../data/tempVoice');
 const E = require('../../emoji');
 const {
   buildPanelPayload,
@@ -96,7 +102,11 @@ function makeChannel({
   userLimit = 0,
   guild = null,
   panelMessageId = 'panel-msg-1',
-  fetchError = null
+  fetchError = null,
+  setNameError = null,
+  setUserLimitError = null,
+  overwriteEditError = null,
+  events = null
 } = {}) {
   const setNameCalls = [];
   const setUserLimitCalls = [];
@@ -121,17 +131,22 @@ function makeChannel({
     overwriteEdits,
     panelEdits,
     setName: async (nextName) => {
+      if (events) events.push('setName');
       setNameCalls.push(nextName);
+      if (setNameError) throw setNameError;
       channel.name = nextName;
       return channel;
     },
     setUserLimit: async (nextLimit) => {
+      if (events) events.push('setUserLimit');
       setUserLimitCalls.push(nextLimit);
+      if (setUserLimitError) throw setUserLimitError;
       channel.userLimit = nextLimit;
       return channel;
     },
     permissionOverwrites: {
       edit: async (targetId, perms, options) => {
+        if (overwriteEditError) throw overwriteEditError;
         overwriteEdits.push({ id: targetId, perms, options });
       }
     },
@@ -155,7 +170,8 @@ function makeInteraction({
   fields = {},
   values = [],
   guild = null,
-  clientUserId = 'bot-1'
+  clientUserId = 'bot-1',
+  events = null
 }) {
   const calls = [];
   const interaction = {
@@ -179,6 +195,7 @@ function makeInteraction({
         throw new Error('Interaction has already been acknowledged.');
       }
       interaction.replied = true;
+      if (events) events.push('reply');
       calls.push({ type: 'reply', payload });
     },
     deferUpdate: async () => {
@@ -186,6 +203,7 @@ function makeInteraction({
         throw new Error('Interaction has already been acknowledged.');
       }
       interaction.deferred = true;
+      if (events) events.push('deferUpdate');
       calls.push({ type: 'deferUpdate' });
     },
     deferReply: async (payload) => {
@@ -193,19 +211,29 @@ function makeInteraction({
         throw new Error('Interaction has already been acknowledged.');
       }
       interaction.deferred = true;
+      if (events) events.push('deferReply');
       calls.push({ type: 'deferReply', payload });
     },
     editReply: async (payload) => {
       if (!interaction.deferred && !interaction.replied) {
         throw new Error('Interaction has not been deferred or replied to.');
       }
+      if (events) events.push('editReply');
       calls.push({ type: 'editReply', payload });
+    },
+    followUp: async (payload) => {
+      if (!interaction.deferred && !interaction.replied) {
+        throw new Error('Interaction has not been deferred or replied to.');
+      }
+      if (events) events.push('followUp');
+      calls.push({ type: 'followUp', payload });
     },
     showModal: async (modal) => {
       if (interaction.deferred || interaction.replied) {
         throw new Error('Cannot showModal after interaction was already acknowledged.');
       }
       interaction.replied = true;
+      if (events) events.push('showModal');
       calls.push({ type: 'showModal', modal });
     }
   };
@@ -406,13 +434,14 @@ test('rename and limit buttons open modals without deferring, and rename button 
   assert.deepEqual(channel.setNameCalls, []);
 });
 
-test('rename modal validates input, enforces rate limit, renames channel, refreshes panel (ignoring 10008), and formats exact-minute / sub-minute cooldowns', async () => {
+test('rename modal validates input, enforces rate limit, defers before setName, renames channel, refreshes panel (ignoring 10008), and formats exact-minute / sub-minute cooldowns', async () => {
   await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', panelMessageId: 'panel-msg-1' }));
-  const channel = makeChannel({ id: 'vc-1', name: 'Old Name' });
+  const events = [];
+  const channel = makeChannel({ id: 'vc-1', name: 'Old Name', events });
   const guild = makeGuild({ id: 'guild-1', channels: [channel] });
   channel.guild = guild;
 
-  // Blank name rejected
+  // Blank name rejected without deferring
   const blankSubmit = makeInteraction({
     customId: 'tempvc:modal:rename:vc-1',
     kind: 'modal',
@@ -424,21 +453,24 @@ test('rename modal validates input, enforces rate limit, renames channel, refres
   assert.equal(blankSubmit.calls[0].payload.ephemeral, true);
   assert.deepEqual(channel.setNameCalls, []);
 
-  // 1st valid rename (by ManageChannels admin)
+  // 1st valid rename (by ManageChannels admin) defers ephemerally before setName, then uses editReply
   const adminSubmit = makeInteraction({
     customId: 'tempvc:modal:rename:vc-1',
     userId: 'mod-1',
     permissions: [PermissionFlagsBits.ManageChannels],
     kind: 'modal',
     fields: { name: '  Late\nNight\tTalk  ' },
-    guild
+    guild,
+    events
   });
   assert.equal(await handleTempVcInteraction(adminSubmit), true);
+  assert.deepEqual(events, ['deferReply', 'setName', 'editReply']);
   assert.deepEqual(channel.setNameCalls, ['Late Night Talk']);
   assert.equal(channel.panelEdits.length, 1);
   assert.match(channel.panelEdits[0].embeds[0].toJSON().description, /Late Night Talk/);
-  assert.equal(adminSubmit.calls[0].type, 'reply');
-  assert.equal(adminSubmit.calls[0].payload.ephemeral, true);
+  assert.deepEqual(adminSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(adminSubmit.calls[1].type, 'editReply');
+  assert.match(adminSubmit.calls[1].payload.content, /Late Night Talk/);
 
   // 2nd valid rename when panel message was deleted (10008 error ignored)
   const deletedPanelChannel = makeChannel({
@@ -458,10 +490,10 @@ test('rename modal validates input, enforces rate limit, renames channel, refres
   });
   assert.equal(await handleTempVcInteraction(secondSubmit), true);
   assert.deepEqual(deletedPanelChannel.setNameCalls, ['Second Name']);
-  assert.equal(secondSubmit.calls[0].type, 'reply');
-  assert.equal(secondSubmit.calls[0].payload.ephemeral, true);
+  assert.deepEqual(secondSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(secondSubmit.calls[1].type, 'editReply');
 
-  // 3rd modal submit immediately blocked before calling setName (10m remaining -> "10m")
+  // 3rd modal submit immediately blocked before deferring or calling setName
   const thirdSubmit = makeInteraction({
     customId: 'tempvc:modal:rename:vc-1',
     userId: 'owner-1',
@@ -499,9 +531,10 @@ test('rename modal validates input, enforces rate limit, renames channel, refres
   );
 });
 
-test('limit modal validates integers 0..99, updates channel userLimit, and refreshes panel', async () => {
+test('limit modal validates integers 0..99, defers before setUserLimit, updates channel userLimit, and refreshes panel', async () => {
   await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
-  const channel = makeChannel({ id: 'vc-1', name: 'Study Room', userLimit: 0 });
+  const events = [];
+  const channel = makeChannel({ id: 'vc-1', name: 'Study Room', userLimit: 0, events });
   const guild = makeGuild({ id: 'guild-1', channels: [channel] });
   channel.guild = guild;
 
@@ -522,14 +555,17 @@ test('limit modal validates integers 0..99, updates channel userLimit, and refre
     customId: 'tempvc:modal:limit:vc-1',
     kind: 'modal',
     fields: { limit: ' 5 ' },
-    guild
+    guild,
+    events
   });
   assert.equal(await handleTempVcInteraction(validSubmit), true);
+  assert.deepEqual(events, ['deferReply', 'setUserLimit', 'editReply']);
   assert.deepEqual(channel.setUserLimitCalls, [5]);
   assert.equal(channel.panelEdits.length, 1);
   assert.ok(channel.panelEdits[0].embeds[0].toJSON().fields.some((f) => f.value === '5'));
-  assert.equal(validSubmit.calls[0].type, 'reply');
-  assert.equal(validSubmit.calls[0].payload.ephemeral, true);
+  assert.deepEqual(validSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(validSubmit.calls[1].type, 'editReply');
+  assert.match(validSubmit.calls[1].payload.content, /\*\*5\*\*/);
 
   // Limit 0 resets to Unlimited and works via messages.edit (MessageManager path)
   const msgEditCalls = [];
@@ -551,7 +587,9 @@ test('limit modal validates integers 0..99, updates channel userLimit, and refre
   assert.equal(msgEditCalls.length, 1);
   assert.equal(msgEditCalls[0].msgId, 'panel-msg-1');
   assert.ok(msgEditCalls[0].payload.embeds[0].toJSON().fields.some((f) => f.value === 'Unlimited'));
-  assert.match(zeroSubmit.calls[0].payload.content, /Unlimited/);
+  assert.deepEqual(zeroSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
+  assert.equal(zeroSubmit.calls[1].type, 'editReply');
+  assert.match(zeroSubmit.calls[1].payload.content, /Unlimited/);
 });
 
 test('lock button defers update, toggles permissions + DB state, and refreshes panel message', async () => {
@@ -714,4 +752,207 @@ test('permit and reject buttons show user select menus and handle selections pro
   assert.equal(channel.overwriteEdits.length, 1);
   assert.equal(disconnectFailingMember.voice.disconnectCalls.length, 1);
   assert.match(flakyReject.calls[1].payload.content, /Rejected <@user-flaky>/);
+});
+
+test('handleRejectSelect ignores 10003 disconnect errors and reports 50013 disconnect failures clearly', async (t) => {
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => warns.push(args.join(' ')));
+
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+
+  const goneChannelMember = makeMember({
+    id: 'user-10003',
+    voiceChannelId: 'vc-1',
+    disconnectError: Object.assign(new Error('Unknown Channel'), { code: 10003 })
+  });
+  const missingMoveMember = makeMember({
+    id: 'user-50013',
+    voiceChannelId: 'vc-1',
+    disconnectError: Object.assign(new Error('Missing Permissions'), { code: 50013 })
+  });
+
+  const channel = makeChannel({ id: 'vc-1', name: 'VIP Room' });
+  const guild = makeGuild({
+    id: 'guild-1',
+    channels: [channel],
+    cachedMembers: [goneChannelMember, missingMoveMember]
+  });
+  channel.guild = guild;
+
+  const rejectInteraction = makeInteraction({
+    customId: 'tempvc:select:reject:vc-1',
+    userId: 'owner-1',
+    kind: 'select',
+    values: ['user-10003', 'user-50013'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(rejectInteraction), true);
+  assert.equal(rejectInteraction.calls[1].type, 'editReply');
+  const content = rejectInteraction.calls[1].payload.content;
+  assert.match(content, /Rejected <@user-10003>/);
+  assert.match(
+    content,
+    /Denied access for <@user-50013>, but could not disconnect them \(missing Move Members permission\)\./
+  );
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /user-50013/);
+});
+
+test('panel actions handle 50013 Missing Permissions cleanly without corrupting state', async () => {
+  const err50013 = Object.assign(new Error('Missing Permissions'), { code: 50013 });
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: false }));
+  const target = makeMember({ id: 'user-1', voiceChannelId: 'vc-1' });
+  const channel = makeChannel({
+    id: 'vc-1',
+    name: 'Room',
+    setNameError: err50013,
+    setUserLimitError: err50013,
+    overwriteEditError: err50013
+  });
+  const guild = makeGuild({ id: 'guild-1', channels: [channel], cachedMembers: [target] });
+  channel.guild = guild;
+
+  // Lock 50013 -> ephemeral followUp, DB locked stays false
+  const lockBtn = makeInteraction({ customId: 'tempvc:lock:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(lockBtn), true);
+  assert.equal(lockBtn.calls[0].type, 'deferUpdate');
+  assert.equal(lockBtn.calls[1].type, 'followUp');
+  assert.equal(lockBtn.calls[1].payload.ephemeral, true);
+  assert.match(lockBtn.calls[1].payload.content, /missing permissions/i);
+  assert.equal(storedRows.get('vc-1').locked, false);
+
+  // Rename 50013 -> editReply, does not consume rename cooldown
+  const renameModal = makeInteraction({
+    customId: 'tempvc:modal:rename:vc-1',
+    kind: 'modal',
+    fields: { name: 'Blocked' },
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(renameModal), true);
+  assert.equal(renameModal.calls[0].type, 'deferReply');
+  assert.equal(renameModal.calls[1].type, 'editReply');
+  assert.match(renameModal.calls[1].payload.content, /missing permissions/i);
+  assert.equal(checkRenameAllowance('vc-1').allowed, true);
+
+  // Limit 50013 -> editReply
+  const limitModal = makeInteraction({
+    customId: 'tempvc:modal:limit:vc-1',
+    kind: 'modal',
+    fields: { limit: '5' },
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(limitModal), true);
+  assert.equal(limitModal.calls[0].type, 'deferReply');
+  assert.equal(limitModal.calls[1].type, 'editReply');
+  assert.match(limitModal.calls[1].payload.content, /missing permissions/i);
+
+  // Permit 50013 -> editReply
+  const permitSelect = makeInteraction({
+    customId: 'tempvc:select:permit:vc-1',
+    kind: 'select',
+    values: ['user-1'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(permitSelect), true);
+  assert.match(permitSelect.calls[1].payload.content, /missing permissions/i);
+
+  // Reject 50013 -> editReply
+  const rejectSelect = makeInteraction({
+    customId: 'tempvc:select:reject:vc-1',
+    kind: 'select',
+    values: ['user-1'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(rejectSelect), true);
+  assert.match(rejectSelect.calls[1].payload.content, /missing permissions/i);
+});
+
+test('panel actions evict stale DB/cache record and rename history on 10003 Unknown Channel', async () => {
+  const err10003 = Object.assign(new Error('Unknown Channel'), { code: 10003 });
+  const scenarios = [
+    {
+      name: 'lock',
+      make: (guild) => makeInteraction({ customId: 'tempvc:lock:vc-1', kind: 'button', guild }),
+      replyType: 'followUp'
+    },
+    {
+      name: 'rename',
+      make: (guild) =>
+        makeInteraction({
+          customId: 'tempvc:modal:rename:vc-1',
+          kind: 'modal',
+          fields: { name: 'New' },
+          guild
+        }),
+      replyType: 'editReply'
+    },
+    {
+      name: 'limit',
+      make: (guild) =>
+        makeInteraction({
+          customId: 'tempvc:modal:limit:vc-1',
+          kind: 'modal',
+          fields: { limit: '4' },
+          guild
+        }),
+      replyType: 'editReply'
+    },
+    {
+      name: 'permit',
+      make: (guild) =>
+        makeInteraction({
+          customId: 'tempvc:select:permit:vc-1',
+          kind: 'select',
+          values: ['user-1'],
+          guild
+        }),
+      replyType: 'editReply'
+    },
+    {
+      name: 'reject',
+      make: (guild) =>
+        makeInteraction({
+          customId: 'tempvc:select:reject:vc-1',
+          kind: 'select',
+          values: ['user-1'],
+          guild
+        }),
+      replyType: 'editReply'
+    }
+  ];
+
+  for (const scenario of scenarios) {
+    storedRows.clear();
+    clearTempVcCache();
+    clearRenameHistory('vc-1');
+
+    await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+    recordRename('vc-1', Date.now());
+    if (scenario.name !== 'rename') {
+      recordRename('vc-1', Date.now());
+      assert.equal(checkRenameAllowance('vc-1').allowed, false);
+    }
+
+    const target = makeMember({ id: 'user-1', voiceChannelId: 'vc-1' });
+    const channel = makeChannel({
+      id: 'vc-1',
+      name: 'Gone',
+      setNameError: err10003,
+      setUserLimitError: err10003,
+      overwriteEditError: err10003
+    });
+    const guild = makeGuild({ id: 'guild-1', channels: [channel], cachedMembers: [target] });
+    channel.guild = guild;
+
+    const interaction = scenario.make(guild);
+    assert.equal(await handleTempVcInteraction(interaction), true, scenario.name);
+    assert.equal(interaction.calls[1].type, scenario.replyType, scenario.name);
+    assert.match(interaction.calls[1].payload.content, /no longer exists/i, scenario.name);
+    assert.equal(storedRows.has('vc-1'), false, scenario.name);
+    assert.equal(await getTempVc('vc-1'), null, scenario.name);
+    if (scenario.name === 'rename') {
+      recordRename('vc-1', Date.now());
+    }
+    assert.equal(checkRenameAllowance('vc-1').allowed, true, scenario.name);
+  }
 });

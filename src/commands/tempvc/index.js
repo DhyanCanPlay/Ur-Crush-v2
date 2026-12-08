@@ -9,13 +9,19 @@ const E = require('../../emoji');
 
 const REQUIRED_BOT_PERMISSIONS = [
   { flag: PermissionFlagsBits.ManageChannels, label: 'Manage Channels' },
-  { flag: PermissionFlagsBits.MoveMembers, label: 'Move Members' }
+  { flag: PermissionFlagsBits.MoveMembers, label: 'Move Members' },
+  { flag: PermissionFlagsBits.ManageRoles, label: 'Manage Roles (Permissions)' }
 ];
 
 const EMBED_FIELD_VALUE_LIMIT = 1024;
 
-function findMissingBotPermissions(guild) {
-  const permissions = guild?.members?.me?.permissions;
+function findMissingBotPermissions(guild, category = null) {
+  const botUserId = guild?.client?.user?.id || guild?.members?.me?.id || null;
+  const me = guild?.members?.me || (botUserId ? guild?.members?.cache?.get?.(botUserId) : null);
+  const permissions =
+    category && me && typeof category.permissionsFor === 'function'
+      ? category.permissionsFor(me) ?? me.permissions
+      : me?.permissions;
   return REQUIRED_BOT_PERMISSIONS.filter((perm) => !permissions?.has(perm.flag)).map((perm) => perm.label);
 }
 
@@ -54,17 +60,11 @@ function formatActiveVcs(active) {
 }
 
 async function handleSetup(interaction) {
-  const missingPermissions = findMissingBotPermissions(interaction.guild);
-  if (missingPermissions.length) {
-    await interaction.reply({
-      content: `${E.warning} I need the following permission(s) to set up Temp VC: ${missingPermissions.join(', ')}.`,
-      ephemeral: true
-    });
-    return;
-  }
-
   const nameTemplate = interaction.options.getString('name_template');
   const userLimit = interaction.options.getInteger('user_limit');
+  const hub = interaction.options.getChannel('hub');
+  const category = interaction.options.getChannel('category');
+
   let updates;
   try {
     updates = parseConfigUpdates(nameTemplate, userLimit);
@@ -73,28 +73,59 @@ async function handleSetup(interaction) {
     return;
   }
 
-  const hub = interaction.options.getChannel('hub');
-  const category = interaction.options.getChannel('category');
+  const missingPermissions = findMissingBotPermissions(interaction.guild, category);
+  if (missingPermissions.length) {
+    await interaction.reply({
+      content: `${E.warning} I need the following permission(s) to set up Temp VC: ${missingPermissions.join(', ')}.`,
+      ephemeral: true
+    });
+    return;
+  }
+
+  await interaction.deferReply({ ephemeral: true });
 
   let targetHub = hub;
   let targetCategoryId;
 
   if (!targetHub) {
-    const targetCategory =
-      category ||
-      (await interaction.guild.channels.create({
-        name: 'Temp Voice',
-        type: ChannelType.GuildCategory,
-        reason: 'Temp VC setup'
-      }));
+    let createdCategory = null;
+    let targetCategory = category;
+
+    if (!targetCategory) {
+      try {
+        createdCategory = await interaction.guild.channels.create({
+          name: 'Temp Voice',
+          type: ChannelType.GuildCategory,
+          reason: 'Temp VC setup'
+        });
+        targetCategory = createdCategory;
+      } catch (error) {
+        console.warn('[TempVC] Setup failed while creating Temp Voice category:', error?.message || error);
+        await interaction.editReply({
+          content: `${E.warning} Failed to create the **Temp Voice** category (${error?.message || 'unknown error'}). No settings were changed.`
+        });
+        return;
+      }
+    }
 
     targetCategoryId = targetCategory.id;
-    targetHub = await interaction.guild.channels.create({
-      name: 'Join to Create',
-      type: ChannelType.GuildVoice,
-      parent: targetCategoryId,
-      reason: 'Temp VC setup'
-    });
+    try {
+      targetHub = await interaction.guild.channels.create({
+        name: 'Join to Create',
+        type: ChannelType.GuildVoice,
+        parent: targetCategoryId,
+        reason: 'Temp VC setup'
+      });
+    } catch (error) {
+      if (createdCategory) {
+        await createdCategory.delete?.('Rollback failed Temp VC setup').catch(() => {});
+      }
+      console.warn('[TempVC] Setup failed while creating Join to Create channel:', error?.message || error);
+      await interaction.editReply({
+        content: `${E.warning} Failed to create the **Join to Create** voice channel (${error?.message || 'unknown error'}). No settings were changed.`
+      });
+      return;
+    }
   } else {
     targetCategoryId = category?.id ?? targetHub.parentId ?? null;
   }
@@ -109,15 +140,14 @@ async function handleSetup(interaction) {
   const settings = await getGuildSettings(interaction.guildId);
   const categoryLabel = targetCategoryId ? `<#${targetCategoryId}>` : 'Inherit hub category';
 
-  await interaction.reply({
+  await interaction.editReply({
     content: [
       `${E.check} Temp VC setup complete and enabled.`,
       `**Hub:** <#${targetHub.id}>`,
       `**Category:** ${categoryLabel}`,
       `**Name Template:** ${settings.tempVcNameTemplate}`,
       `**Default User Limit:** ${formatUserLimit(settings.tempVcDefaultUserLimit)}`
-    ].join('\n'),
-    ephemeral: true
+    ].join('\n')
   });
 }
 
@@ -194,6 +224,8 @@ async function handleConfig(interaction) {
     return;
   }
 
+  await interaction.deferReply({ ephemeral: true });
+
   for (const [key, value] of Object.entries(updates)) {
     await updateGuildSetting(interaction.guildId, key, value);
   }
@@ -206,7 +238,7 @@ async function handleConfig(interaction) {
     lines.push(`**Default User Limit:** ${formatUserLimit(updates.tempVcDefaultUserLimit)}`);
   }
 
-  await interaction.reply({ content: lines.join('\n'), ephemeral: true });
+  await interaction.editReply({ content: lines.join('\n') });
 }
 
 const SUBCOMMAND_HANDLERS = {

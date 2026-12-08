@@ -5,8 +5,9 @@ const assert = require('node:assert/strict');
 // open a real connection or touch Postgres.
 const databasePath = require.resolve('./database');
 const stored = new Map();
-const counts = { get: 0, list: 0, save: 0, delete: 0 };
+const counts = { get: 0, list: 0, save: 0, updatePanel: 0, delete: 0 };
 let nextSaveError = null;
+let listGate = null;
 
 require.cache[databasePath] = {
   id: databasePath,
@@ -20,7 +21,13 @@ require.cache[databasePath] = {
     },
     listTempVoiceChannels: async () => {
       counts.list += 1;
-      return [...stored.values()].map((row) => structuredClone(row));
+      const snapshot = [...stored.values()].map((row) => structuredClone(row));
+      if (listGate) {
+        const gate = listGate;
+        listGate = null;
+        await gate;
+      }
+      return snapshot;
     },
     saveTempVoiceChannel: async (record) => {
       counts.save += 1;
@@ -30,6 +37,13 @@ require.cache[databasePath] = {
         throw err;
       }
       stored.set(record.channelId, structuredClone(record));
+    },
+    updateTempVoicePanelMessage: async (channelId, panelMessageId) => {
+      counts.updatePanel += 1;
+      const row = stored.get(channelId);
+      if (!row) return false;
+      row.panelMessageId = panelMessageId ?? null;
+      return true;
     },
     deleteTempVoiceChannel: async (channelId) => {
       counts.delete += 1;
@@ -44,6 +58,7 @@ const {
   findOwnerTempVc,
   listGuildTempVcs,
   saveTempVc,
+  updateTempVcPanelMessage,
   removeTempVc,
   clearTempVcCache
 } = require('./tempVoice');
@@ -65,8 +80,10 @@ test.beforeEach(() => {
   counts.get = 0;
   counts.list = 0;
   counts.save = 0;
+  counts.updatePanel = 0;
   counts.delete = 0;
   nextSaveError = null;
+  listGate = null;
   clearTempVcCache();
 });
 
@@ -182,4 +199,77 @@ test('getTempVc before hydration fetches from DB, caches hits and misses', async
   const absent2 = await getTempVc('vc-missing');
   assert.equal(absent2, null);
   assert.equal(counts.get, 2);
+});
+
+test('saveTempVc normalizes optional fields to match DB shape', async () => {
+  const saved = await saveTempVc({
+    channelId: 'vc-norm',
+    guildId: 'guild-1',
+    ownerId: 'user-1'
+  });
+
+  assert.equal(saved.panelMessageId, null);
+  assert.equal(saved.locked, false);
+  assert.ok(saved.createdAt instanceof Date);
+  assert.deepEqual(await getTempVc('vc-norm'), saved);
+});
+
+test('concurrent saveTempVc, removeTempVc, and getTempVc during hydrateTempVcs do not lose or resurrect entries', async () => {
+  const existingUpdated = makeRecord({ channelId: 'vc-updated', ownerId: 'u-1', locked: false });
+  const existingDeleted = makeRecord({ channelId: 'vc-deleted', ownerId: 'u-2', locked: false });
+  const untouched = makeRecord({ channelId: 'vc-keep', ownerId: 'u-3', locked: false });
+  stored.set(existingUpdated.channelId, existingUpdated);
+  stored.set(existingDeleted.channelId, existingDeleted);
+  stored.set(untouched.channelId, untouched);
+
+  let releaseHydration;
+  listGate = new Promise((resolve) => {
+    releaseHydration = resolve;
+  });
+
+  const hydrationPromise = hydrateTempVcs();
+  const concurrentGetExisting = getTempVc('vc-keep');
+  const concurrentGetDeleted = getTempVc('vc-deleted');
+
+  // While listTempVoiceChannels is still awaiting DB, mutate entries concurrently:
+  await saveTempVc({ ...existingUpdated, locked: true, panelMessageId: 'msg-updated' });
+  await removeTempVc('vc-deleted');
+  const brandNew = await saveTempVc(makeRecord({ channelId: 'vc-new', ownerId: 'u-4' }));
+
+  releaseHydration();
+  await hydrationPromise;
+
+  assert.equal((await concurrentGetExisting)?.channelId, 'vc-keep');
+  assert.equal(await concurrentGetDeleted, null);
+
+  assert.equal((await getTempVc('vc-updated')).locked, true);
+  assert.equal((await getTempVc('vc-updated')).panelMessageId, 'msg-updated');
+  assert.equal(await getTempVc('vc-deleted'), null);
+  assert.deepEqual(await getTempVc('vc-new'), brandNew);
+  assert.equal((await getTempVc('vc-keep')).channelId, 'vc-keep');
+  assert.equal(counts.get, 0);
+});
+
+test('updateTempVcPanelMessage updates existing rows without resurrecting deleted rows or populating missing cache keys', async () => {
+  const vc1 = makeRecord({ channelId: 'vc-1', panelMessageId: null });
+  await saveTempVc(vc1);
+
+  const updated = await updateTempVcPanelMessage('vc-1', 'panel-99');
+  assert.equal(counts.updatePanel, 1);
+  assert.equal(updated.panelMessageId, 'panel-99');
+  assert.equal((await getTempVc('vc-1')).panelMessageId, 'panel-99');
+  assert.equal(stored.get('vc-1').panelMessageId, 'panel-99');
+
+  // When row was deleted before updateTempVcPanelMessage runs, DB row is NOT resurrected.
+  await removeTempVc('vc-1');
+  const resurrected = await updateTempVcPanelMessage('vc-1', 'panel-ghost');
+  assert.equal(resurrected, null);
+  assert.equal(stored.has('vc-1'), false);
+  assert.equal(await getTempVc('vc-1'), null);
+
+  // When row exists in DB but is not present in cache, cache is not populated with a partial record.
+  stored.set('vc-uncached', makeRecord({ channelId: 'vc-uncached', panelMessageId: null }));
+  const uncachedResult = await updateTempVcPanelMessage('vc-uncached', 'panel-uncached');
+  assert.equal(uncachedResult, null);
+  assert.equal(stored.get('vc-uncached').panelMessageId, 'panel-uncached');
 });

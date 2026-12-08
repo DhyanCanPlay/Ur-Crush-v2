@@ -13,6 +13,7 @@ const dbCounts = {
   get: 0,
   findOwner: 0,
   save: 0,
+  updatePanel: 0,
   remove: 0,
   updateSetting: 0
 };
@@ -74,6 +75,13 @@ require.cache[tempVoicePath] = {
       const next = structuredClone(record);
       storedTempVcs.set(next.channelId, next);
       return structuredClone(next);
+    },
+    updateTempVcPanelMessage: async (channelId, panelMessageId) => {
+      dbCounts.updatePanel += 1;
+      const existing = storedTempVcs.get(channelId);
+      if (!existing) return null;
+      existing.panelMessageId = panelMessageId ?? null;
+      return structuredClone(existing);
     },
     removeTempVc: async (channelId) => {
       dbCounts.remove += 1;
@@ -180,7 +188,12 @@ function makeGuild({
   id = 'guild-1',
   name = 'Test Guild',
   botUserId = 'bot-1',
-  botPermissions = [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers],
+  botPermissions = [
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.MoveMembers,
+    PermissionFlagsBits.ManageRoles
+  ],
   channels = [],
   voiceStates = [],
   cachedMembers = [],
@@ -244,6 +257,7 @@ test.beforeEach(() => {
   dbCounts.get = 0;
   dbCounts.findOwner = 0;
   dbCounts.save = 0;
+  dbCounts.updatePanel = 0;
   dbCounts.remove = 0;
   dbCounts.updateSetting = 0;
   nextSaveTempVcError = null;
@@ -821,5 +835,155 @@ test('voiceStateUpdate and interactionCreate wrappers route tempvc lifecycle and
   assert.equal(replies.length, 1);
   assert.equal(replies[0].ephemeral, true);
   assert.match(replies[0].content, /Only the room owner or a server admin/);
+});
+
+test('missing ManageRoles (guild or category-level) aborts cleanly, non-Admin overwrites drop ManageRoles/unheld bits, and 50013 on create warns cleanly', async (t) => {
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => warns.push(args.join(' ')));
+
+  const hub = makeVoiceChannel({ id: 'hub-1', name: 'Join to Create' });
+  const guildMissingRoles = makeGuild({
+    id: 'guild-no-roles',
+    botPermissions: [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers],
+    channels: [hub]
+  });
+  storedSettings.set('guild-no-roles', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-1'
+  });
+
+  const alice = makeMember({ id: 'alice-1', displayName: 'Alice', channelId: 'hub-1' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild: guildMissingRoles, member: alice },
+    { channelId: 'hub-1', channel: hub, guild: guildMissingRoles, member: alice }
+  );
+  assert.equal(guildMissingRoles.createdChannels.length, 0);
+
+  // Category-level permissionsFor(me) missing ManageRoles also aborts
+  const restrictedCat = makeCategory({
+    id: 'cat-restricted',
+    permissions: [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers]
+  });
+  const hubInRestricted = makeVoiceChannel({
+    id: 'hub-r',
+    name: 'Join',
+    parentId: 'cat-restricted',
+    parent: restrictedCat
+  });
+  const guildCatDenied = makeGuild({
+    id: 'guild-cat-denied',
+    channels: [restrictedCat, hubInRestricted]
+  });
+  storedSettings.set('guild-cat-denied', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-r',
+    tempVcCategoryId: 'cat-restricted'
+  });
+  alice.voice.channelId = 'hub-r';
+  await handleVoiceStateUpdate(
+    { channelId: null, guild: guildCatDenied, member: alice },
+    { channelId: 'hub-r', channel: hubInRestricted, guild: guildCatDenied, member: alice }
+  );
+  assert.equal(guildCatDenied.createdChannels.length, 0);
+
+  // Non-Admin bot strips ManageRoles and unheld bits (ManageWebhooks) from category overwrites
+  const catWithElevatedOverwrites = makeCategory({
+    id: 'cat-elevated',
+    permissions: [
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.MoveMembers,
+      PermissionFlagsBits.ManageRoles
+    ],
+    overwrites: [
+      {
+        id: 'role-mod',
+        type: 0,
+        allow: new PermissionsBitField([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.ManageRoles,
+          PermissionFlagsBits.ManageWebhooks
+        ]),
+        deny: new PermissionsBitField([PermissionFlagsBits.ManageChannels])
+      }
+    ]
+  });
+  const hubElevated = makeVoiceChannel({
+    id: 'hub-e',
+    name: 'Join',
+    parentId: 'cat-elevated',
+    parent: catWithElevatedOverwrites
+  });
+  const guildNonAdmin = makeGuild({
+    id: 'guild-non-admin',
+    channels: [catWithElevatedOverwrites, hubElevated]
+  });
+  storedSettings.set('guild-non-admin', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-e',
+    tempVcCategoryId: 'cat-elevated'
+  });
+  alice.voice.channelId = 'hub-e';
+  await handleVoiceStateUpdate(
+    { channelId: null, guild: guildNonAdmin, member: alice },
+    { channelId: 'hub-e', channel: hubElevated, guild: guildNonAdmin, member: alice }
+  );
+  assert.equal(guildNonAdmin.createdChannels.length, 1);
+  const modOverwrite = guildNonAdmin.createdChannels[0].createOptions.permissionOverwrites.find(
+    (o) => o.id === 'role-mod'
+  );
+  const modAllow = new PermissionsBitField(modOverwrite.allow);
+  assert.equal(modAllow.has(PermissionFlagsBits.ViewChannel), true);
+  assert.equal(modAllow.has(PermissionFlagsBits.ManageRoles), false);
+  assert.equal(modAllow.has(PermissionFlagsBits.ManageWebhooks), false);
+
+  // 50013 during guild.channels.create logs descriptive warning and does not throw or save DB record
+  storedTempVcs.clear();
+  const hub50013 = makeVoiceChannel({ id: 'hub-50013', name: 'Join to Create' });
+  const guildCreate50013 = makeGuild({
+    id: 'guild-50013',
+    channels: [hub50013],
+    createError: Object.assign(new Error('Missing Permissions'), { code: 50013 })
+  });
+  storedSettings.set('guild-50013', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-50013'
+  });
+  const bob = makeMember({ id: 'bob-50013', displayName: 'Bob', channelId: 'hub-50013' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild: guildCreate50013, member: bob },
+    { channelId: 'hub-50013', channel: hub50013, guild: guildCreate50013, member: bob }
+  );
+  assert.equal(storedTempVcs.size, 0);
+  assert.ok(warns.some((msg) => /50013/.test(msg)));
+});
+
+test('postControlPanel uses updateTempVcPanelMessage so concurrently deleted channel is never resurrected', async () => {
+  const hub = makeVoiceChannel({ id: 'hub-1', name: 'Join to Create' });
+  const guild = makeGuild({ id: 'guild-1', channels: [hub] });
+  storedSettings.set('guild-1', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-1'
+  });
+
+  const origCreate = guild.channels.create;
+  guild.channels.create = async (options) => {
+    const ch = await origCreate(options);
+    ch.send = async () => {
+      // Simulate channel deletion removing DB record while panel send is in flight.
+      storedTempVcs.delete(ch.id);
+      return { id: 'panel-late-msg' };
+    };
+    return ch;
+  };
+
+  const alice = makeMember({ id: 'alice-1', displayName: 'Alice', channelId: 'hub-1' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild, member: alice },
+    { channelId: 'hub-1', channel: hub, guild, member: alice }
+  );
+
+  assert.equal(dbCounts.save, 1);
+  assert.equal(storedTempVcs.size, 0);
 });
 

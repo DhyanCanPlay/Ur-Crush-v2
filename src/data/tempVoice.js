@@ -9,6 +9,7 @@ const {
   getTempVoiceChannel,
   listTempVoiceChannels,
   saveTempVoiceChannel,
+  updateTempVoicePanelMessage,
   deleteTempVoiceChannel
 } = require('./database');
 
@@ -16,27 +17,50 @@ const {
 const cache = new Map();
 let hydrated = false;
 let hydrating = null;
+let activeHydrationMutations = null;
+let writeSeq = 0;
 
 function clone(record) {
   return record ? structuredClone(record) : null;
 }
 
+function normalizeRecord(record) {
+  return {
+    ...clone(record),
+    panelMessageId: record.panelMessageId ?? null,
+    locked: Boolean(record.locked),
+    createdAt: record.createdAt ? new Date(record.createdAt) : new Date()
+  };
+}
+
 /**
  * Loads all temp voice channel rows from Postgres into the in-memory cache.
- * Concurrent calls share the same in-flight query.
+ * Concurrent calls share the same in-flight query without clobbering concurrent writes.
  */
 async function hydrateTempVcs() {
   if (hydrating) return hydrating;
+  const mutatedDuringHydration = new Set();
+  activeHydrationMutations = mutatedDuringHydration;
   hydrating = (async () => {
     try {
       const rows = await listTempVoiceChannels();
-      cache.clear();
       for (const row of rows) {
-        cache.set(row.channelId, clone(row));
+        if (!mutatedDuringHydration.has(row.channelId)) {
+          cache.set(row.channelId, clone(row));
+        }
+      }
+      for (const [key, value] of cache.entries()) {
+        if (value === null && !mutatedDuringHydration.has(key)) {
+          cache.delete(key);
+        }
       }
       hydrated = true;
-      return rows.map(clone);
+      return rows
+        .map((row) => cache.get(row.channelId))
+        .filter(Boolean)
+        .map(clone);
     } finally {
+      activeHydrationMutations = null;
       hydrating = null;
     }
   })();
@@ -54,14 +78,20 @@ async function ensureHydrated() {
  * populated and falling back to Postgres before hydration.
  */
 async function getTempVc(channelId) {
+  if (hydrating) {
+    await hydrating;
+  }
   if (cache.has(channelId)) {
     return clone(cache.get(channelId));
   }
   if (hydrated) {
     return null;
   }
+  const seenSeq = writeSeq;
   const row = await getTempVoiceChannel(channelId);
-  cache.set(channelId, clone(row));
+  if (!hydrated && !hydrating && writeSeq === seenSeq && !cache.has(channelId)) {
+    cache.set(channelId, clone(row));
+  }
   return clone(row);
 }
 
@@ -96,9 +126,49 @@ async function listGuildTempVcs(guildId) {
  * Persists a temp voice channel record to Postgres, then updates the cache.
  */
 async function saveTempVc(record) {
-  const next = clone(record);
-  await saveTempVoiceChannel(next);
+  const next = normalizeRecord(record);
+  await saveTempVoiceChannel(clone(next));
+  writeSeq += 1;
+  if (activeHydrationMutations) {
+    activeHydrationMutations.add(next.channelId);
+  }
   cache.set(next.channelId, clone(next));
+  return clone(next);
+}
+
+/**
+ * Updates `panelMessageId` for an existing temp voice channel in Postgres
+ * without resurrecting deleted rows, and updates the cache entry if present.
+ */
+async function updateTempVcPanelMessage(channelId, panelMessageId) {
+  const nextPanelMessageId = panelMessageId ?? null;
+  const updated =
+    typeof updateTempVoicePanelMessage === 'function'
+      ? await updateTempVoicePanelMessage(channelId, nextPanelMessageId)
+      : Boolean(cache.get(channelId)) &&
+        (await saveTempVoiceChannel({
+          ...clone(cache.get(channelId)),
+          panelMessageId: nextPanelMessageId
+        }),
+        true);
+
+  if (hydrating) {
+    await hydrating;
+  }
+
+  writeSeq += 1;
+  if (!updated) {
+    cache.delete(channelId);
+    return null;
+  }
+
+  const existing = cache.get(channelId);
+  if (!existing) {
+    return null;
+  }
+
+  const next = { ...clone(existing), panelMessageId: nextPanelMessageId };
+  cache.set(channelId, clone(next));
   return clone(next);
 }
 
@@ -107,6 +177,10 @@ async function saveTempVc(record) {
  */
 async function removeTempVc(channelId) {
   await deleteTempVoiceChannel(channelId);
+  writeSeq += 1;
+  if (activeHydrationMutations) {
+    activeHydrationMutations.add(channelId);
+  }
   cache.delete(channelId);
 }
 
@@ -117,6 +191,8 @@ function clearTempVcCache() {
   cache.clear();
   hydrated = false;
   hydrating = null;
+  activeHydrationMutations = null;
+  writeSeq += 1;
 }
 
 module.exports = {
@@ -125,6 +201,7 @@ module.exports = {
   findOwnerTempVc,
   listGuildTempVcs,
   saveTempVc,
+  updateTempVcPanelMessage,
   removeTempVc,
   clearTempVcCache
 };

@@ -9,6 +9,7 @@ const {
   getTempVc,
   findOwnerTempVc,
   saveTempVc,
+  updateTempVcPanelMessage,
   removeTempVc
 } = require('../../data/tempVoice');
 const { formatTempVcName } = require('./naming');
@@ -133,13 +134,14 @@ function hasRequiredBotPermissions(guild, category) {
 
   const perms =
     category && typeof category.permissionsFor === 'function'
-      ? category.permissionsFor(me)
+      ? category.permissionsFor(me) ?? me.permissions
       : me.permissions;
   if (!perms) return true;
 
   return (
     perms.has(PermissionFlagsBits.ManageChannels) &&
-    perms.has(PermissionFlagsBits.MoveMembers)
+    perms.has(PermissionFlagsBits.MoveMembers) &&
+    perms.has(PermissionFlagsBits.ManageRoles)
   );
 }
 
@@ -153,7 +155,7 @@ async function postControlPanel(createdChannel, savedRecord) {
       !pendingDeletions.has(createdChannel.id) &&
       (await getTempVc(createdChannel.id))
     ) {
-      await saveTempVc({ ...savedRecord, panelMessageId: panelMessage.id });
+      await updateTempVcPanelMessage(createdChannel.id, panelMessage.id);
     }
   } catch (error) {
     if (error?.code === 10003) {
@@ -253,11 +255,18 @@ async function createTempVcForMember(newState) {
     const { parentId, category } = await resolveSpawnTarget(guild, settings, hubChannel);
 
     if (!hasRequiredBotPermissions(guild, category)) {
-      console.warn(`[TempVC] Missing ManageChannels/MoveMembers in ${guild.name || guild.id}`);
+      console.warn(
+        `[TempVC] Missing ManageChannels/MoveMembers/ManageRoles in ${guild.name || guild.id}`
+      );
       return;
     }
 
     const botUserId = guild.client?.user?.id || guild.members?.me?.id || null;
+    const me = guild.members?.me || (botUserId ? guild.members?.cache?.get?.(botUserId) : null);
+    const botPerms =
+      category && me && typeof category.permissionsFor === 'function'
+        ? category.permissionsFor(me) ?? me.permissions
+        : me?.permissions ?? null;
     const name = formatTempVcName(settings.tempVcNameTemplate, member);
     const userLimit = Number.isInteger(settings.tempVcDefaultUserLimit)
       ? settings.tempVcDefaultUserLimit
@@ -265,7 +274,9 @@ async function createTempVcForMember(newState) {
     const permissionOverwrites = buildInitialOverwrites({
       category,
       botUserId,
-      ownerId: member.id
+      ownerId: member.id,
+      botPerms,
+      me
     });
 
     let createdChannel;
@@ -278,7 +289,14 @@ async function createTempVcForMember(newState) {
         permissionOverwrites
       });
     } catch (error) {
-      console.warn('[TempVC] Failed to create temp VC:', error?.message || error);
+      if (error?.code === 50013) {
+        console.warn(
+          `[TempVC] Missing permissions (50013) creating temp VC in ${guild.name || guild.id}:`,
+          error?.message || error
+        );
+      } else {
+        console.warn('[TempVC] Failed to create temp VC:', error?.message || error);
+      }
       return;
     }
 
