@@ -157,6 +157,13 @@ function homeView(settings) {
         inline: true
       },
       {
+        name: `${E.channel} Temp VC`,
+        value: settings.tempVcEnabled
+          ? `${E.online} ${settings.tempVcHubChannelId ? `Enabled (${channelMention(settings.tempVcHubChannelId)})` : 'Enabled'}`
+          : `${E.offline} Disabled`,
+        inline: true
+      },
+      {
         name: `${E.channel} Temporary chat`,
         value: 'Use `/tempchat start` in a channel',
         inline: true
@@ -171,6 +178,7 @@ function homeView(settings) {
         button('settings:anti', 'Anti-links', ButtonStyle.Secondary, E.shield),
         button('settings:gif', 'GIF-only', ButtonStyle.Secondary, E.play),
         button('settings:scam', 'Scam images', ButtonStyle.Secondary, E.gavel),
+        button('settings:tempvc', 'Temp VC', ButtonStyle.Secondary, E.channel),
         button('settings:close', 'Close', ButtonStyle.Danger, E.close)
       )
     ]

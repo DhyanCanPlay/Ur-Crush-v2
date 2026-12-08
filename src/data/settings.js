@@ -90,6 +90,40 @@ const definitions = {
     description: 'Category for temporary chat channels',
     type: 'channel',
     default: null
+  },
+  tempVcEnabled: {
+    description: 'Enable Join-to-Create temporary voice channels',
+    type: 'boolean',
+    default: false
+  },
+  tempVcHubChannelId: {
+    description: 'Join-to-Create voice channel',
+    type: 'channel',
+    default: null
+  },
+  tempVcCategoryId: {
+    description: 'Category for created temporary voice channels',
+    type: 'channel',
+    default: null
+  },
+  tempVcNameTemplate: {
+    description: 'Name template for new temp VCs ({user}, {username})',
+    type: 'string',
+    default: "{user}'s VC",
+    maxLength: 100
+  },
+  tempVcDefaultUserLimit: {
+    description: 'Default user limit for new temp VCs (0 = unlimited, max 99)',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 99,
+    integer: true
+  },
+  tempVcLogChannelId: {
+    description: 'Text channel for Temp VC activity logs',
+    type: 'channel',
+    default: null
   }
 };
 
@@ -126,11 +160,38 @@ function parseSetting(key, value) {
   }
 
   if (definition.type === 'number') {
-    const number = Number(value);
+    const trimmed = String(value ?? '').trim();
+    const number = trimmed === '' ? NaN : Number(trimmed);
     if (!Number.isFinite(number)) {
       throw new Error(`"${key}" must be a number.`);
     }
+    if (definition.integer && !Number.isInteger(number)) {
+      throw new Error(`"${key}" must be a whole number.`);
+    }
+    if (
+      (definition.min !== undefined && number < definition.min) ||
+      (definition.max !== undefined && number > definition.max)
+    ) {
+      if (definition.min !== undefined && definition.max !== undefined) {
+        throw new Error(`"${key}" must be between ${definition.min} and ${definition.max}.`);
+      }
+      if (definition.min !== undefined && number < definition.min) {
+        throw new Error(`"${key}" must be at least ${definition.min}.`);
+      }
+      throw new Error(`"${key}" must be at most ${definition.max}.`);
+    }
     return number;
+  }
+
+  if (definition.type === 'string') {
+    const trimmed = String(value ?? '').trim();
+    if (!trimmed) {
+      throw new Error(`"${key}" cannot be empty.`);
+    }
+    if (definition.maxLength && trimmed.length > definition.maxLength) {
+      throw new Error(`"${key}" must be at most ${definition.maxLength} characters.`);
+    }
+    return trimmed;
   }
 
   if (definition.type === 'choice') {

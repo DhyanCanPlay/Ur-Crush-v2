@@ -11,14 +11,19 @@ const { connectDatabase } = require('./data/database');
 const { registerCommands, registerAll } = require('./bot/registerCommands');
 const { handleMessage } = require('./bot/events/messageCreate');
 const { handleInteraction } = require('./bot/events/interactionCreate');
+const { handleVoiceState } = require('./bot/events/voiceStateUpdate');
 const { loadScamImages } = require('./features/scamdetect');
+const { handleChannelDelete, reconcileTempVcs } = require('./features/tempvc');
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
-  await registerAll(readyClient.guilds.cache);
+  reconcileTempVcs(readyClient).catch((error) => {
+    console.error('Unable to reconcile temp VCs:', error);
+  });
   loadScamImages().catch((error) => {
     console.error('Unable to load scam reference images:', error.message);
   });
+  await registerAll(readyClient.guilds.cache);
 });
 
 client.on(Events.GuildCreate, (guild) => {
@@ -34,6 +39,18 @@ client.on(Events.MessageCreate, (message) => {
 });
 
 client.on(Events.InteractionCreate, handleInteraction);
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+  handleVoiceState(oldState, newState).catch((error) => {
+    console.error('Voice state handling error:', error);
+  });
+});
+
+client.on(Events.ChannelDelete, (channel) => {
+  handleChannelDelete(channel).catch((error) => {
+    console.error('Channel delete handling error:', error);
+  });
+});
 
 client.rest.on('rateLimited', (info) => {
   console.warn(

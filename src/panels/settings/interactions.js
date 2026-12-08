@@ -12,6 +12,7 @@ const { hasManageGuild } = require('../../utils/permissions');
 const { applyView } = require('../../utils/respond');
 const { ruleModal, groupCreateModal, groupDomainModal } = require('./modals');
 const { handleScamSection, handleScamModal } = require('./scam');
+const { handleTempVcSection, handleTempVcModal } = require('./tempvc');
 const {
   homeView,
   antiLinksView,
@@ -48,7 +49,8 @@ const MODAL_IDS = new Set([
   'settings:anti:role-rule-select',
   'settings:scam:timeout-custom',
   'settings:scam:lifetime-custom',
-  'settings:scam:msg-add'
+  'settings:scam:msg-add',
+  'settings:tempvc:edit'
 ]);
 
 function opensModal(interaction) {
@@ -92,6 +94,9 @@ async function handleModal(interaction) {
 
   if (customId.startsWith('settings:scam:')) {
     return handleScamModal(interaction);
+  }
+  if (customId.startsWith('settings:tempvc:')) {
+    return handleTempVcModal(interaction);
   }
 
   if (customId === 'settings:anti:group-create') {
@@ -351,6 +356,7 @@ async function handleSettingsInteraction(interaction) {
   }
   if (section === 'gif') return handleGifSection(interaction, action);
   if (section === 'scam') return handleScamSection(interaction, action, rest);
+  if (section === 'tempvc') return handleTempVcSection(interaction, action);
 
   return false;
 }

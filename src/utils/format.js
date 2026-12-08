@@ -16,7 +16,7 @@ function formatValue(value, key) {
     return value.map(mention).join(', ');
   }
   if (typeof value === 'boolean') return value ? 'enabled' : 'disabled';
-  if (key?.endsWith('ChannelId')) return `<#${value}>`;
+  if (key?.endsWith('ChannelId') || key?.endsWith('CategoryId')) return `<#${value}>`;
   return key ? String(value) : `<#${value}>`;
 }
 

@@ -1,9 +1,10 @@
 /**
- * Postgres (Supabase) storage for guild settings and temp-chat sessions.
+ * Postgres (Supabase) storage for guild settings, temp-chat sessions, and
+ * temporary voice channels.
  *
  * `SUPABASE_POOLER_URL` is used when present (Supabase's IPv4 session pooler);
  * otherwise `SUPABASEURL` is used. Only this file talks SQL; the rest of the
- * app uses the helpers in guildConfig.js and tempChannel.js.
+ * app uses the helpers in guildConfig.js, tempChannel.js, and tempVoice.js.
  */
 require('dotenv').config();
 const { Pool } = require('pg');
@@ -64,6 +65,21 @@ async function connectDatabase() {
       stats_json JSONB NOT NULL DEFAULT '{}'::jsonb,
       started_at BIGINT NOT NULL
     )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS temp_voice_channels (
+      channel_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      owner_id TEXT NOT NULL,
+      panel_message_id TEXT,
+      locked BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at BIGINT NOT NULL
+    )
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_temp_voice_channels_guild ON temp_voice_channels (guild_id)
   `);
 
   const { rows } = await pool.query('SELECT current_database() AS database');
@@ -134,6 +150,64 @@ async function deleteTempChannel(guildId) {
   await pool.query('DELETE FROM temp_channels WHERE guild_id = $1', [guildId]);
 }
 
+function mapTempVoiceRow(row) {
+  return {
+    channelId: row.channel_id,
+    guildId: row.guild_id,
+    ownerId: row.owner_id,
+    panelMessageId: row.panel_message_id ?? null,
+    locked: Boolean(row.locked),
+    createdAt: new Date(Number(row.created_at))
+  };
+}
+
+async function getTempVoiceChannel(channelId) {
+  const { rows } = await pool.query('SELECT * FROM temp_voice_channels WHERE channel_id = $1', [channelId]);
+  if (!rows.length) return null;
+  return mapTempVoiceRow(rows[0]);
+}
+
+async function listTempVoiceChannels() {
+  const { rows } = await pool.query('SELECT * FROM temp_voice_channels ORDER BY created_at ASC');
+  return rows.map(mapTempVoiceRow);
+}
+
+async function saveTempVoiceChannel(record) {
+  await pool.query(
+    `
+      INSERT INTO temp_voice_channels
+        (channel_id, guild_id, owner_id, panel_message_id, locked, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (channel_id) DO UPDATE SET
+        guild_id = EXCLUDED.guild_id,
+        owner_id = EXCLUDED.owner_id,
+        panel_message_id = EXCLUDED.panel_message_id,
+        locked = EXCLUDED.locked,
+        created_at = EXCLUDED.created_at
+    `,
+    [
+      record.channelId,
+      record.guildId,
+      record.ownerId,
+      record.panelMessageId ?? null,
+      Boolean(record.locked),
+      new Date(record.createdAt || Date.now()).getTime()
+    ]
+  );
+}
+
+async function updateTempVoicePanelMessage(channelId, panelMessageId) {
+  const { rowCount } = await pool.query(
+    'UPDATE temp_voice_channels SET panel_message_id = $2 WHERE channel_id = $1',
+    [channelId, panelMessageId ?? null]
+  );
+  return rowCount > 0;
+}
+
+async function deleteTempVoiceChannel(channelId) {
+  await pool.query('DELETE FROM temp_voice_channels WHERE channel_id = $1', [channelId]);
+}
+
 async function closeDatabase() {
   await pool.end();
 }
@@ -146,5 +220,10 @@ module.exports = {
   saveGuildConfig,
   getTempChannel,
   saveTempChannel,
-  deleteTempChannel
+  deleteTempChannel,
+  getTempVoiceChannel,
+  listTempVoiceChannels,
+  saveTempVoiceChannel,
+  updateTempVoicePanelMessage,
+  deleteTempVoiceChannel
 };
