@@ -145,7 +145,7 @@ test('homeView includes Temp VC inline field and settings:tempvc button on the 5
   assert.match(enabledField.value, /<#hub-9>/);
 });
 
-test('tempVcView renders embed fields, GuildVoice hub select, GuildCategory select, and 4 action buttons', () => {
+test('tempVcView renders embed fields, Hub/Category/Log selects, and 5 action buttons', () => {
   const unconfigured = tempVcView(defaults());
   const embed = unconfigured.embeds[0].toJSON();
   const field = (needle) => embed.fields.find((f) => f.name.toLowerCase().includes(needle));
@@ -155,8 +155,9 @@ test('tempVcView renders embed fields, GuildVoice hub select, GuildCategory sele
   assert.equal(field('category').value, 'Inherit hub category');
   assert.equal(field('template').value, "{user}'s VC");
   assert.equal(field('limit').value, 'Unlimited');
+  assert.equal(field('log').value, 'Not set');
 
-  assert.equal(unconfigured.components.length, 3);
+  assert.equal(unconfigured.components.length, 4);
   const hubSelect = unconfigured.components[0].toJSON().components[0];
   assert.equal(hubSelect.custom_id, 'settings:tempvc:hub');
   assert.deepEqual(hubSelect.channel_types, [ChannelType.GuildVoice]);
@@ -169,26 +170,35 @@ test('tempVcView renders embed fields, GuildVoice hub select, GuildCategory sele
   assert.equal(categorySelect.min_values, 1);
   assert.equal(categorySelect.max_values, 1);
 
-  const buttons = unconfigured.components[2].toJSON().components;
+  const logSelect = unconfigured.components[2].toJSON().components[0];
+  assert.equal(logSelect.custom_id, 'settings:tempvc:log');
+  assert.deepEqual(logSelect.channel_types, [ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+  assert.equal(logSelect.min_values, 1);
+  assert.equal(logSelect.max_values, 1);
+
+  const buttons = unconfigured.components[3].toJSON().components;
   assert.deepEqual(
     buttons.map((b) => ({ custom_id: b.custom_id, label: b.label, style: b.style })),
     [
       { custom_id: 'settings:tempvc:toggle', label: 'Enable', style: ButtonStyle.Success },
       { custom_id: 'settings:tempvc:edit', label: 'Name & Limit', style: ButtonStyle.Secondary },
       { custom_id: 'settings:tempvc:clear-category', label: 'Clear Category', style: ButtonStyle.Secondary },
+      { custom_id: 'settings:tempvc:clear-log', label: 'Clear Log', style: ButtonStyle.Secondary },
       { custom_id: 'settings:home', label: 'Back', style: ButtonStyle.Secondary }
     ]
   );
   assert.equal(buttons[0].emoji.id, E.btn.play);
   assert.equal(buttons[1].emoji.id, E.btn.settings);
   assert.equal(buttons[2].emoji.id, E.btn.trash);
-  assert.equal(buttons[3].emoji.id, E.btn.back);
+  assert.equal(buttons[3].emoji.id, E.btn.trash);
+  assert.equal(buttons[4].emoji.id, E.btn.back);
 
   const configured = tempVcView({
     ...defaults(),
     tempVcEnabled: true,
     tempVcHubChannelId: 'hub-1',
     tempVcCategoryId: 'cat-1',
+    tempVcLogChannelId: 'log-1',
     tempVcNameTemplate: 'Room: {username}',
     tempVcDefaultUserLimit: 6
   });
@@ -200,8 +210,9 @@ test('tempVcView renders embed fields, GuildVoice hub select, GuildCategory sele
   assert.equal(cfgField('category').value, '<#cat-1>');
   assert.equal(cfgField('template').value, 'Room: {username}');
   assert.equal(cfgField('limit').value, '6');
+  assert.equal(cfgField('log').value, '<#log-1>');
 
-  const toggleBtn = configured.components[2].toJSON().components[0];
+  const toggleBtn = configured.components[3].toJSON().components[0];
   assert.equal(toggleBtn.label, 'Disable');
   assert.equal(toggleBtn.style, ButtonStyle.Danger);
   assert.equal(toggleBtn.emoji.id, E.btn.pause);
@@ -217,7 +228,7 @@ test('opening Temp VC sub-panel via handleSettingsInteraction renders tempVcView
   assert.equal(interaction.calls.length, 2);
   assert.equal(interaction.calls[0].type, 'deferUpdate');
   assert.equal(interaction.calls[1].type, 'editReply');
-  assert.equal(interaction.calls[1].payload.components.length, 3);
+  assert.equal(interaction.calls[1].payload.components.length, 4);
   assert.equal(
     interaction.calls[1].payload.components[0].toJSON().components[0].custom_id,
     'settings:tempvc:hub'
@@ -242,7 +253,7 @@ test('toggle when hub is unset sends ephemeral followUp instead of reply, keeps 
     ephemeral: true
   });
   assert.equal(
-    interaction.calls[2].payload.components[2].toJSON().components[0].label,
+    interaction.calls[2].payload.components[3].toJSON().components[0].label,
     'Enable'
   );
 });
@@ -259,13 +270,31 @@ test('toggle flips tempVcEnabled when hub channel is configured', async () => {
   assert.equal(await handleSettingsInteraction(enableClick), true);
   assert.equal(effectiveSettings('guild-1').tempVcEnabled, true);
   assert.deepEqual(enableClick.calls.map((c) => c.type), ['deferUpdate', 'editReply']);
-  assert.equal(enableClick.calls[1].payload.components[2].toJSON().components[0].label, 'Disable');
+  assert.equal(enableClick.calls[1].payload.components[3].toJSON().components[0].label, 'Disable');
 
   const disableClick = makeInteraction({ customId: 'settings:tempvc:toggle', kind: 'button' });
   assert.equal(await handleSettingsInteraction(disableClick), true);
   assert.equal(effectiveSettings('guild-1').tempVcEnabled, false);
   assert.deepEqual(disableClick.calls.map((c) => c.type), ['deferUpdate', 'editReply']);
-  assert.equal(disableClick.calls[1].payload.components[2].toJSON().components[0].label, 'Enable');
+  assert.equal(disableClick.calls[1].payload.components[3].toJSON().components[0].label, 'Enable');
+});
+
+test('log channel select and clear-log update tempVcLogChannelId', async () => {
+  resetStubs();
+  const logSelect = makeInteraction({
+    customId: 'settings:tempvc:log',
+    kind: 'channelSelect',
+    values: ['log-42']
+  });
+  assert.equal(await handleSettingsInteraction(logSelect), true);
+  assert.equal(effectiveSettings('guild-1').tempVcLogChannelId, 'log-42');
+
+  const clearLog = makeInteraction({
+    customId: 'settings:tempvc:clear-log',
+    kind: 'button'
+  });
+  assert.equal(await handleSettingsInteraction(clearLog), true);
+  assert.equal(effectiveSettings('guild-1').tempVcLogChannelId, null);
 });
 
 test('hub select, category select, and clear-category update settings and refresh tempVcView', async () => {

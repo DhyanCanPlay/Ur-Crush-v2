@@ -64,6 +64,7 @@ function makeInteraction({
   channels = {},
   strings = {},
   integers = {},
+  booleans = {},
   onCreateChannel = null,
   events = null
 }) {
@@ -116,7 +117,8 @@ function makeInteraction({
       getSubcommand: () => subcommand,
       getChannel: (name) => channels[name] ?? null,
       getString: (name) => (name in strings ? strings[name] : null),
-      getInteger: (name) => (name in integers ? integers[name] : null)
+      getInteger: (name) => (name in integers ? integers[name] : null),
+      getBoolean: (name) => (name in booleans ? booleans[name] : null)
     },
     reply: async (payload) => {
       if (interaction.deferred || interaction.replied) {
@@ -501,8 +503,39 @@ test('/tempvc config requires at least one option', async () => {
   assert.equal(interaction.replies[0].ephemeral, true);
   assert.equal(
     interaction.replies[0].content,
-    'Provide at least one option to update (`name_template` or `user_limit`).'
+    'Provide at least one option to update (`name_template`, `user_limit`, `log_channel`, or `clear_log_channel`).'
   );
+});
+
+test('/tempvc setup and config set and clear tempVcLogChannelId', async () => {
+  resetStubs();
+  const setup = makeInteraction({
+    subcommand: 'setup',
+    channels: {
+      hub: { id: 'hub-9', parentId: 'cat-9' },
+      log_channel: { id: 'log-9' }
+    }
+  });
+  await execute(setup);
+  assert.equal(effectiveSettings('guild-1').tempVcLogChannelId, 'log-9');
+  assert.match(setup.calls[1].payload.content, /<#log-9>/);
+
+  const conflict = makeInteraction({
+    subcommand: 'config',
+    channels: { log_channel: { id: 'log-10' } },
+    booleans: { clear_log_channel: true }
+  });
+  await execute(conflict);
+  assert.match(conflict.replies[0].content, /not both/i);
+  assert.equal(effectiveSettings('guild-1').tempVcLogChannelId, 'log-9');
+
+  const clear = makeInteraction({
+    subcommand: 'config',
+    booleans: { clear_log_channel: true }
+  });
+  await execute(clear);
+  assert.equal(effectiveSettings('guild-1').tempVcLogChannelId, null);
+  assert.match(clear.calls[1].payload.content, /Cleared/i);
 });
 
 test('/tempvc config defers ephemerally, validates and saves name_template and user_limit', async () => {

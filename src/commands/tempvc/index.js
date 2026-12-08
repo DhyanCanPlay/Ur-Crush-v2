@@ -64,6 +64,7 @@ async function handleSetup(interaction) {
   const userLimit = interaction.options.getInteger('user_limit');
   const hub = interaction.options.getChannel('hub');
   const category = interaction.options.getChannel('category');
+  const logChannel = interaction.options.getChannel('log_channel');
 
   let updates;
   try {
@@ -132,6 +133,9 @@ async function handleSetup(interaction) {
 
   await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', targetHub.id);
   await updateGuildSetting(interaction.guildId, 'tempVcCategoryId', targetCategoryId);
+  if (logChannel) {
+    await updateGuildSetting(interaction.guildId, 'tempVcLogChannelId', logChannel.id);
+  }
   for (const [key, value] of Object.entries(updates)) {
     await updateGuildSetting(interaction.guildId, key, value);
   }
@@ -139,12 +143,14 @@ async function handleSetup(interaction) {
 
   const settings = await getGuildSettings(interaction.guildId);
   const categoryLabel = targetCategoryId ? `<#${targetCategoryId}>` : 'Inherit hub category';
+  const logLabel = settings.tempVcLogChannelId ? `<#${settings.tempVcLogChannelId}>` : 'Not set';
 
   await interaction.editReply({
     content: [
       `${E.check} Temp VC setup complete and enabled.`,
       `**Hub:** <#${targetHub.id}>`,
       `**Category:** ${categoryLabel}`,
+      `**Log Channel:** ${logLabel}`,
       `**Name Template:** ${settings.tempVcNameTemplate}`,
       `**Default User Limit:** ${formatUserLimit(settings.tempVcDefaultUserLimit)}`
     ].join('\n')
@@ -195,6 +201,11 @@ async function handleStatus(interaction) {
         inline: true
       },
       {
+        name: `${E.info} Log Channel`,
+        value: settings.tempVcLogChannelId ? `<#${settings.tempVcLogChannelId}>` : 'Not set',
+        inline: true
+      },
+      {
         name: `Active Temp VCs (${active.length})`,
         value: formatActiveVcs(active),
         inline: false
@@ -207,10 +218,20 @@ async function handleStatus(interaction) {
 async function handleConfig(interaction) {
   const nameTemplate = interaction.options.getString('name_template');
   const userLimit = interaction.options.getInteger('user_limit');
+  const logChannel = interaction.options.getChannel?.('log_channel') ?? null;
+  const clearLogChannel = interaction.options.getBoolean?.('clear_log_channel') ?? null;
 
-  if (nameTemplate === null && userLimit === null) {
+  if (nameTemplate === null && userLimit === null && logChannel === null && !clearLogChannel) {
     await interaction.reply({
-      content: 'Provide at least one option to update (`name_template` or `user_limit`).',
+      content: 'Provide at least one option to update (`name_template`, `user_limit`, `log_channel`, or `clear_log_channel`).',
+      ephemeral: true
+    });
+    return;
+  }
+
+  if (logChannel && clearLogChannel) {
+    await interaction.reply({
+      content: 'Choose either `log_channel` or `clear_log_channel`, not both.',
       ephemeral: true
     });
     return;
@@ -222,6 +243,12 @@ async function handleConfig(interaction) {
   } catch (error) {
     await interaction.reply({ content: error.message, ephemeral: true });
     return;
+  }
+
+  if (logChannel) {
+    updates.tempVcLogChannelId = logChannel.id;
+  } else if (clearLogChannel) {
+    updates.tempVcLogChannelId = null;
   }
 
   await interaction.deferReply({ ephemeral: true });
@@ -236,6 +263,11 @@ async function handleConfig(interaction) {
   }
   if ('tempVcDefaultUserLimit' in updates) {
     lines.push(`**Default User Limit:** ${formatUserLimit(updates.tempVcDefaultUserLimit)}`);
+  }
+  if ('tempVcLogChannelId' in updates) {
+    lines.push(
+      `**Log Channel:** ${updates.tempVcLogChannelId ? `<#${updates.tempVcLogChannelId}>` : 'Cleared (disabled)'}`
+    );
   }
 
   await interaction.editReply({ content: lines.join('\n') });

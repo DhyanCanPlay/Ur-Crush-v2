@@ -22,6 +22,8 @@ require.cache[databasePath] = {
   filename: databasePath,
   loaded: true,
   exports: {
+    getGuildConfig: async () => null,
+    saveGuildConfig: async () => {},
     getTempVoiceChannel: async (channelId) => {
       const row = storedRows.get(channelId);
       return row ? structuredClone(row) : null;

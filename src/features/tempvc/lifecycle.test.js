@@ -987,3 +987,44 @@ test('postControlPanel uses updateTempVcPanelMessage so concurrently deleted cha
   assert.equal(storedTempVcs.size, 0);
 });
 
+test('lifecycle posts created/deleted logs to tempVcLogChannelId and clears it if the log channel is deleted', async () => {
+  const logMessages = [];
+  const logChannel = {
+    id: 'log-1',
+    isTextBased: () => true,
+    send: async (payload) => logMessages.push(payload)
+  };
+  const hub = makeVoiceChannel({ id: 'hub-1', name: 'Join to Create' });
+  const guild = makeGuild({ id: 'guild-1', channels: [hub, logChannel] });
+  storedSettings.set('guild-1', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-1',
+    tempVcLogChannelId: 'log-1'
+  });
+
+  const alice = makeMember({ id: 'alice-1', displayName: 'Alice', channelId: 'hub-1' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild, member: alice },
+    { channelId: 'hub-1', channel: hub, guild, member: alice }
+  );
+  // Allow non-blocking log promise to settle
+  await new Promise((r) => setImmediate(r));
+  assert.equal(logMessages.length, 1);
+  assert.match(logMessages[0].embeds[0].toJSON().title, /Created/);
+
+  const createdVcId = [...storedTempVcs.keys()][0];
+  const createdVc = guild.channels.cache.get(createdVcId);
+  guild.voiceStates.cache.clear();
+  await handleVoiceStateUpdate(
+    { channelId: createdVcId, channel: createdVc, guild, member: alice },
+    { channelId: null, channel: null, guild, member: alice }
+  );
+  await new Promise((r) => setImmediate(r));
+  assert.equal(logMessages.length, 2);
+  assert.match(logMessages[1].embeds[0].toJSON().title, /Deleted/);
+
+  await handleChannelDelete({ id: 'log-1', guildId: 'guild-1', guild });
+  assert.equal(storedSettings.get('guild-1').tempVcLogChannelId, null);
+});
+
+

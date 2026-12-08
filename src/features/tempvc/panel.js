@@ -16,6 +16,7 @@ const {
 const { getTempVc, saveTempVc, removeTempVc } = require('../../data/tempVoice');
 const { MAX_CHANNEL_NAME_LENGTH, sanitizeChannelName } = require('./naming');
 const { applyLockState, canManageTempVc, canRejectTarget } = require('./permissions');
+const { logTempVcEvent } = require('./logger');
 const E = require('../../emoji');
 
 const RENAME_LIMIT = 2;
@@ -316,6 +317,13 @@ async function handleButton(interaction, action, channel, record) {
     }
     const updated = await saveTempVc({ ...record, locked: nextLocked });
     await interaction.editReply(buildPanelPayload(channel, updated));
+    void logTempVcEvent(interaction.guild, {
+      type: 'lock',
+      channelId,
+      channelName: channel.name,
+      actorId: interaction.user.id,
+      locked: nextLocked
+    });
     return true;
   }
 
@@ -357,6 +365,7 @@ async function handleRenameModal(interaction, channel, record) {
 
   await interaction.deferReply({ ephemeral: true });
 
+  const oldName = channel.name;
   let updatedChannel;
   try {
     updatedChannel = await channel.setName(clean);
@@ -378,6 +387,14 @@ async function handleRenameModal(interaction, channel, record) {
 
   await interaction.editReply({
     content: `Renamed voice channel to **${clean}**.`
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'renamed',
+    channelId,
+    channelName: clean,
+    oldName,
+    newName: clean,
+    actorId: interaction.user.id
   });
   return true;
 }
@@ -415,6 +432,13 @@ async function handleLimitModal(interaction, channel, record) {
 
   await interaction.editReply({
     content: limit === 0 ? 'User limit removed (Unlimited).' : `User limit set to **${limit}**.`
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'limit',
+    channelId,
+    channelName: channel.name,
+    actorId: interaction.user.id,
+    limit
   });
   return true;
 }
@@ -473,6 +497,15 @@ async function handlePermitSelect(interaction, channel, record) {
   await interaction.editReply({
     content: parts.length ? parts.join('\n') : 'No users were selected.'
   });
+  if (permitted.length) {
+    void logTempVcEvent(interaction.guild, {
+      type: 'permit',
+      channelId,
+      channelName: channel.name,
+      actorId: interaction.user.id,
+      targets: permitted
+    });
+  }
   return true;
 }
 
@@ -563,6 +596,16 @@ async function handleRejectSelect(interaction, channel, record) {
   await interaction.editReply({
     content: lines.length ? lines.join('\n') : 'No users were selected.'
   });
+  if (rejected.length || disconnectFailed.length) {
+    void logTempVcEvent(interaction.guild, {
+      type: 'reject',
+      channelId: record.channelId,
+      channelName: channel.name,
+      actorId: interaction.user.id,
+      targets: rejected,
+      disconnectFailed
+    });
+  }
   return true;
 }
 

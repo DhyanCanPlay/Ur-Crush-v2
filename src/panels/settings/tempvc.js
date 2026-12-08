@@ -64,6 +64,11 @@ function tempVcEmbed(settings) {
         name: 'Default user limit',
         value: userLimit,
         inline: true
+      },
+      {
+        name: `${E.info} Log channel`,
+        value: settings.tempVcLogChannelId ? `<#${settings.tempVcLogChannelId}>` : 'Not set',
+        inline: true
       }
     );
 }
@@ -92,6 +97,14 @@ function tempVcView(settings) {
           .setMaxValues(1)
       ),
       new ActionRowBuilder().addComponents(
+        new ChannelSelectMenuBuilder()
+          .setCustomId('settings:tempvc:log')
+          .setPlaceholder('Select text channel for Temp VC logs')
+          .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+          .setMinValues(1)
+          .setMaxValues(1)
+      ),
+      new ActionRowBuilder().addComponents(
         button(
           'settings:tempvc:toggle',
           enabled ? 'Disable' : 'Enable',
@@ -100,6 +113,7 @@ function tempVcView(settings) {
         ),
         button('settings:tempvc:edit', 'Name & Limit', ButtonStyle.Secondary, E.settings),
         button('settings:tempvc:clear-category', 'Clear Category', ButtonStyle.Secondary, E.trash),
+        button('settings:tempvc:clear-log', 'Clear Log', ButtonStyle.Secondary, E.trash),
         button('settings:home', 'Back', ButtonStyle.Secondary, E.back)
       )
     ]
@@ -173,8 +187,12 @@ async function handleTempVcSection(interaction, action) {
     await updateGuildSetting(guildId, 'tempVcEnabled', true);
   } else if (action === 'category' && interaction.isChannelSelectMenu() && interaction.values?.[0]) {
     await updateGuildSetting(guildId, 'tempVcCategoryId', interaction.values[0]);
+  } else if (action === 'log' && interaction.isChannelSelectMenu() && interaction.values?.[0]) {
+    await updateGuildSetting(guildId, 'tempVcLogChannelId', interaction.values[0]);
   } else if (action === 'clear-category') {
     await updateGuildSetting(guildId, 'tempVcCategoryId', null);
+  } else if (action === 'clear-log') {
+    await updateGuildSetting(guildId, 'tempVcLogChannelId', null);
   }
 
   await applyView(interaction, tempVcView(await getGuildSettings(guildId)));

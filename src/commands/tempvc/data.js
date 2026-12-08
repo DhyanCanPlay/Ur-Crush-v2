@@ -20,6 +20,13 @@ function addConfigOptions(subcommand) {
         .setMinValue(0)
         .setMaxValue(99)
         .setRequired(false)
+    )
+    .addChannelOption((option) =>
+      option
+        .setName('log_channel')
+        .setDescription('Text channel for Temp VC activity logs')
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+        .setRequired(false)
     );
 }
 
@@ -57,6 +64,11 @@ const data = new SlashCommandBuilder()
   .addSubcommand((subcommand) =>
     addConfigOptions(
       subcommand.setName('config').setDescription('Update Temp VC defaults for new channels.')
+    ).addBooleanOption((option) =>
+      option
+        .setName('clear_log_channel')
+        .setDescription('Disable Temp VC activity logging by clearing the log channel')
+        .setRequired(false)
     )
   );
 

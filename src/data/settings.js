@@ -119,6 +119,11 @@ const definitions = {
     min: 0,
     max: 99,
     integer: true
+  },
+  tempVcLogChannelId: {
+    description: 'Text channel for Temp VC activity logs',
+    type: 'channel',
+    default: null
   }
 };
 

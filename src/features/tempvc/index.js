@@ -15,6 +15,7 @@ const {
 const { formatTempVcName } = require('./naming');
 const { buildInitialOverwrites } = require('./permissions');
 const { buildPanelPayload, clearRenameHistory } = require('./panel');
+const { logTempVcEvent } = require('./logger');
 
 const CREATION_COOLDOWN_MS = 5_000;
 
@@ -53,13 +54,14 @@ async function safeDeleteChannel(channel, reason) {
 }
 
 async function deleteTrackedTempVc(channelId, channel, reason) {
-  if (!channelId || pendingDeletions.has(channelId)) return;
+  if (!channelId || pendingDeletions.has(channelId)) return false;
   pendingDeletions.add(channelId);
   try {
     const deleted = await safeDeleteChannel(channel, reason);
-    if (!deleted) return;
+    if (!deleted) return false;
     await removeTempVc(channelId);
     clearRenameHistory(channelId);
+    return true;
   } finally {
     pendingDeletions.delete(channelId);
   }
@@ -214,7 +216,17 @@ async function cleanupTempVcIfEmpty(oldState) {
 
   if (countActiveNonBotMembers(guild, channel) > 0) return;
 
-  await deleteTrackedTempVc(channelId, channel, 'Temporary voice channel empty');
+  const deleted = await deleteTrackedTempVc(channelId, channel, 'Temporary voice channel empty');
+  if (deleted) {
+    void logTempVcEvent(guild, {
+      type: 'deleted',
+      channelId,
+      channelName: channel.name || channelId,
+      ownerId: record.ownerId,
+      createdAt: record.createdAt,
+      reason: 'Empty'
+    });
+  }
 }
 
 async function createTempVcForMember(newState) {
@@ -342,6 +354,12 @@ async function createTempVcForMember(newState) {
 
     creationCooldowns.set(userKey, Date.now());
     await postControlPanel(createdChannel, savedRecord);
+    void logTempVcEvent(guild, {
+      type: 'created',
+      channelId: createdChannel.id,
+      channelName: createdChannel.name || name,
+      ownerId: member.id
+    });
   } finally {
     pendingCreations.delete(userKey);
   }
@@ -375,6 +393,16 @@ async function handleChannelDelete(channel) {
   if (record && !pendingDeletions.has(channel.id)) {
     await removeTempVc(channel.id);
     clearRenameHistory(channel.id);
+    if (channel.guild) {
+      void logTempVcEvent(channel.guild, {
+        type: 'deleted',
+        channelId: channel.id,
+        channelName: channel.name || channel.id,
+        ownerId: record.ownerId,
+        createdAt: record.createdAt,
+        reason: 'Manually deleted'
+      });
+    }
   }
 
   const guildId = channel.guildId || channel.guild?.id;
@@ -385,6 +413,10 @@ async function handleChannelDelete(channel) {
     await updateGuildSetting(guildId, 'tempVcEnabled', false);
     await updateGuildSetting(guildId, 'tempVcHubChannelId', null);
     console.log(`[TempVC] Hub channel ${channel.id} deleted in guild ${guildId}; disabled Temp VC.`);
+  }
+  if (settings?.tempVcLogChannelId === channel.id) {
+    await updateGuildSetting(guildId, 'tempVcLogChannelId', null);
+    console.log(`[TempVC] Log channel ${channel.id} deleted in guild ${guildId}; cleared Temp VC log channel.`);
   }
 }
 
@@ -415,11 +447,21 @@ async function reconcileTempVcs(client) {
       }
 
       if (countActiveNonBotMembers(guild, channel) === 0) {
-        await deleteTrackedTempVc(
+        const deleted = await deleteTrackedTempVc(
           record.channelId,
           channel,
           'Empty temporary voice channel on startup'
         );
+        if (deleted) {
+          void logTempVcEvent(guild, {
+            type: 'deleted',
+            channelId: record.channelId,
+            channelName: channel.name || record.channelId,
+            ownerId: record.ownerId,
+            createdAt: record.createdAt,
+            reason: 'Startup cleanup (empty)'
+          });
+        }
       }
     } catch (error) {
       console.warn(

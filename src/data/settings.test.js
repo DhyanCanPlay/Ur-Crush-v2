@@ -10,6 +10,7 @@ test('tempVc defaults are defined and total definitions stay <= 25 for /config c
   assert.equal(d.tempVcCategoryId, null);
   assert.equal(d.tempVcNameTemplate, "{user}'s VC");
   assert.equal(d.tempVcDefaultUserLimit, 0);
+  assert.equal(d.tempVcLogChannelId, null);
   assert.ok(Object.keys(definitions).length <= 25);
 });
 
