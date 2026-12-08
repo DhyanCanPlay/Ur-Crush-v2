@@ -356,7 +356,7 @@ async function handleSettingsInteraction(interaction) {
   }
   if (section === 'gif') return handleGifSection(interaction, action);
   if (section === 'scam') return handleScamSection(interaction, action, rest);
-  if (section === 'tempvc') return handleTempVcSection(interaction, action);
+  if (section === 'tempvc') return handleTempVcSection(interaction, action, rest);
 
   return false;
 }

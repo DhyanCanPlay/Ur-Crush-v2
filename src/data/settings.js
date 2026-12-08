@@ -124,6 +124,11 @@ const definitions = {
     description: 'Text channel for Temp VC activity logs',
     type: 'channel',
     default: null
+  },
+  tempVcHubs: {
+    description: 'Configured Join-to-Create hubs (managed via /tempvc or /settings)',
+    type: 'hubs',
+    default: []
   }
 };
 
@@ -222,6 +227,10 @@ function parseSetting(key, value) {
 
   if (definition.type === 'messages') {
     throw new Error(`"${key}" can only be changed from /settings -> Scam images -> Messages.`);
+  }
+
+  if (definition.type === 'hubs') {
+    throw new Error(`"${key}" can only be changed via /tempvc hub or /settings -> Temp VC.`);
   }
 
   return value;

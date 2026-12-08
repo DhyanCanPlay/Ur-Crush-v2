@@ -13,6 +13,7 @@ const {
   removeTempVc
 } = require('../../data/tempVoice');
 const { formatTempVcName } = require('./naming');
+const { findHubByChannelId, removeHub } = require('./hubs');
 const { buildInitialOverwrites } = require('./permissions');
 const { buildPanelPayload, clearRenameHistory } = require('./panel');
 const { logTempVcEvent } = require('./logger');
@@ -111,9 +112,10 @@ function isMemberInChannel(member, guild, channelId) {
   return true;
 }
 
-async function resolveSpawnTarget(guild, settings, hubChannel) {
-  if (settings.tempVcCategoryId) {
-    const configured = await resolveChannel(guild, settings.tempVcCategoryId);
+async function resolveSpawnTarget(guild, settings, hubChannel, hub = null) {
+  const configuredCategoryId = hub ? hub.categoryId : settings.tempVcCategoryId;
+  if (configuredCategoryId) {
+    const configured = await resolveChannel(guild, configuredCategoryId);
     if (isCategoryChannel(configured)) {
       return { parentId: configured.id, category: configured };
     }
@@ -239,7 +241,8 @@ async function createTempVcForMember(newState) {
   if (pendingCreations.has(userKey)) return;
 
   const settings = await getGuildSettings(guild.id);
-  if (!settings?.tempVcEnabled || settings.tempVcHubChannelId !== channelId) return;
+  const hub = findHubByChannelId(settings, channelId);
+  if (!settings?.tempVcEnabled || !hub) return;
   if (pendingCreations.has(userKey)) return;
 
   pendingCreations.add(userKey);
@@ -249,7 +252,7 @@ async function createTempVcForMember(newState) {
       const handled = await redirectToExistingTempVc(
         member,
         guild,
-        settings.tempVcHubChannelId,
+        hub.channelId,
         existing
       );
       if (handled) return;
@@ -260,11 +263,11 @@ async function createTempVcForMember(newState) {
       return;
     }
 
-    if (!isMemberInChannel(member, guild, settings.tempVcHubChannelId)) return;
+    if (!isMemberInChannel(member, guild, hub.channelId)) return;
 
     const hubChannel =
-      newState.channel || (await resolveChannel(guild, settings.tempVcHubChannelId));
-    const { parentId, category } = await resolveSpawnTarget(guild, settings, hubChannel);
+      newState.channel || (await resolveChannel(guild, hub.channelId));
+    const { parentId, category } = await resolveSpawnTarget(guild, settings, hubChannel, hub);
 
     if (!hasRequiredBotPermissions(guild, category)) {
       console.warn(
@@ -279,10 +282,12 @@ async function createTempVcForMember(newState) {
       category && me && typeof category.permissionsFor === 'function'
         ? category.permissionsFor(me) ?? me.permissions
         : me?.permissions ?? null;
-    const name = formatTempVcName(settings.tempVcNameTemplate, member);
-    const userLimit = Number.isInteger(settings.tempVcDefaultUserLimit)
-      ? settings.tempVcDefaultUserLimit
-      : 0;
+    const name = formatTempVcName(hub.nameTemplate || settings.tempVcNameTemplate, member);
+    const userLimit = Number.isInteger(hub.userLimit)
+      ? hub.userLimit
+      : Number.isInteger(settings.tempVcDefaultUserLimit)
+        ? settings.tempVcDefaultUserLimit
+        : 0;
     const permissionOverwrites = buildInitialOverwrites({
       category,
       botUserId,
@@ -318,6 +323,8 @@ async function createTempVcForMember(newState) {
       ownerId: member.id,
       panelMessageId: null,
       locked: false,
+      hidden: false,
+      voiceStatus: null,
       createdAt: new Date()
     };
 
@@ -329,7 +336,7 @@ async function createTempVcForMember(newState) {
       throw error;
     }
 
-    if (!isMemberInChannel(member, guild, settings.tempVcHubChannelId)) {
+    if (!isMemberInChannel(member, guild, hub.channelId)) {
       await deleteTrackedTempVc(
         createdChannel.id,
         createdChannel,
@@ -409,10 +416,20 @@ async function handleChannelDelete(channel) {
   if (!guildId) return;
 
   const settings = await getGuildSettings(guildId);
-  if (settings?.tempVcHubChannelId === channel.id) {
-    await updateGuildSetting(guildId, 'tempVcEnabled', false);
-    await updateGuildSetting(guildId, 'tempVcHubChannelId', null);
-    console.log(`[TempVC] Hub channel ${channel.id} deleted in guild ${guildId}; disabled Temp VC.`);
+  if (findHubByChannelId(settings, channel.id)) {
+    const { hubs, primaryHubChannelId } = removeHub(settings, channel.id);
+    if (Array.isArray(settings.tempVcHubs) && settings.tempVcHubs.length > 0) {
+      await updateGuildSetting(guildId, 'tempVcHubs', hubs);
+    }
+    await updateGuildSetting(guildId, 'tempVcHubChannelId', primaryHubChannelId);
+    if (hubs.length === 0) {
+      await updateGuildSetting(guildId, 'tempVcEnabled', false);
+      console.log(`[TempVC] Hub channel ${channel.id} deleted in guild ${guildId}; disabled Temp VC.`);
+    } else {
+      console.log(
+        `[TempVC] Hub channel ${channel.id} deleted in guild ${guildId}; ${hubs.length} hub(s) remain active.`
+      );
+    }
   }
   if (settings?.tempVcLogChannelId === channel.id) {
     await updateGuildSetting(guildId, 'tempVcLogChannelId', null);

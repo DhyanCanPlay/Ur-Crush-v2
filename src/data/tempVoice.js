@@ -29,6 +29,8 @@ function normalizeRecord(record) {
     ...clone(record),
     panelMessageId: record.panelMessageId ?? null,
     locked: Boolean(record.locked),
+    hidden: Boolean(record.hidden),
+    voiceStatus: record.voiceStatus ? String(record.voiceStatus) : null,
     createdAt: record.createdAt ? new Date(record.createdAt) : new Date()
   };
 }

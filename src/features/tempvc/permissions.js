@@ -9,7 +9,9 @@ const BOT_OVERWRITE_PERMISSIONS = [
   PermissionFlagsBits.Connect,
   PermissionFlagsBits.ManageChannels,
   PermissionFlagsBits.MoveMembers,
-  PermissionFlagsBits.SendMessages
+  PermissionFlagsBits.SendMessages,
+  PermissionFlagsBits.CreateInstantInvite,
+  PermissionFlagsBits.SetVoiceChannelStatus
 ];
 
 const OWNER_OVERWRITE_PERMISSIONS = [
@@ -148,6 +150,77 @@ function buildInitialOverwrites({ category, botUserId, ownerId, botPerms = null,
 }
 
 /**
+ * Checks whether `userId` is currently connected to `channel`, reading
+ * `guild.voiceStates.cache` first so uncached guild members are handled accurately.
+ */
+function isUserInVoiceChannel(guild, channel, userId) {
+  if (!channel?.id || !userId) return false;
+
+  const voiceStates = guild?.voiceStates?.cache;
+  if (voiceStates && typeof voiceStates.values === 'function') {
+    const direct = voiceStates.get?.(userId);
+    if (direct) return direct.channelId === channel.id;
+    for (const entry of voiceStates.values()) {
+      if ((entry?.id ?? entry?.member?.id) === userId) {
+        return entry.channelId === channel.id;
+      }
+    }
+    return false;
+  }
+
+  const members = channel.members;
+  if (members && typeof members.has === 'function') {
+    return members.has(userId);
+  }
+  if (members && typeof members.values === 'function') {
+    for (const member of members.values()) {
+      if (member?.id === userId) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates whether actorId may transfer ownership to targetMember.
+ */
+function canTransferTarget(actorId, targetMember, record, botUserId) {
+  const targetId = targetMember?.id || targetMember?.user?.id;
+  if (!targetId) {
+    return { ok: false, reason: 'Member not found in this server.' };
+  }
+  if (targetMember.user?.bot || (botUserId && targetId === botUserId)) {
+    return { ok: false, reason: 'You cannot transfer ownership to a bot.' };
+  }
+  if (record && targetId === record.ownerId) {
+    return { ok: false, reason: 'That member is already the room owner.' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Validates whether the interaction user may claim an abandoned temp VC.
+ */
+function canClaimTempVc(interaction, channel, record) {
+  const userId = interaction?.user?.id;
+  if (!userId) {
+    return { ok: false, reason: 'Could not identify your user.' };
+  }
+  if (record && userId === record.ownerId) {
+    return { ok: false, reason: 'You already own this voice channel.' };
+  }
+  if (!isUserInVoiceChannel(interaction.guild, channel, userId)) {
+    return { ok: false, reason: 'You must be connected to this voice channel to claim it.' };
+  }
+  if (record?.ownerId && isUserInVoiceChannel(interaction.guild, channel, record.ownerId)) {
+    return {
+      ok: false,
+      reason: `The current owner (<@${record.ownerId}>) is still in this voice channel.`
+    };
+  }
+  return { ok: true };
+}
+
+/**
  * Applies or clears the @everyone Connect lock while keeping bot and owner access intact.
  */
 async function applyLockState(channel, record, locked, botUserId) {
@@ -177,9 +250,57 @@ async function applyLockState(channel, record, locked, botUserId) {
   );
 }
 
+/**
+ * Applies or clears the @everyone ViewChannel hide (Ghost) overwrite while
+ * keeping bot and owner visibility intact.
+ */
+async function applyGhostState(channel, record, hidden, botUserId) {
+  if (hidden) {
+    if (botUserId) {
+      await channel.permissionOverwrites.edit(botUserId, BOT_LOCK_OVERWRITE, {
+        type: OverwriteType.Member
+      });
+    }
+    if (record?.ownerId && record.ownerId !== botUserId) {
+      await channel.permissionOverwrites.edit(record.ownerId, OWNER_LOCK_OVERWRITE, {
+        type: OverwriteType.Member
+      });
+    }
+    await channel.permissionOverwrites.edit(
+      channel.guild.id,
+      { ViewChannel: false },
+      { type: OverwriteType.Role }
+    );
+    return;
+  }
+
+  await channel.permissionOverwrites.edit(
+    channel.guild.id,
+    { ViewChannel: null },
+    { type: OverwriteType.Role }
+  );
+}
+
+/**
+ * Ensures the new room owner has explicit ViewChannel and Connect overwrites
+ * so they keep access even if the room is locked or ghosted.
+ */
+async function applyOwnerTransferOverwrites(channel, newOwnerId, botUserId) {
+  if (newOwnerId && newOwnerId !== botUserId) {
+    await channel.permissionOverwrites.edit(newOwnerId, OWNER_LOCK_OVERWRITE, {
+      type: OverwriteType.Member
+    });
+  }
+}
+
 module.exports = {
+  isUserInVoiceChannel,
   canManageTempVc,
   canRejectTarget,
+  canTransferTarget,
+  canClaimTempVc,
   buildInitialOverwrites,
-  applyLockState
+  applyLockState,
+  applyGhostState,
+  applyOwnerTransferOverwrites
 };

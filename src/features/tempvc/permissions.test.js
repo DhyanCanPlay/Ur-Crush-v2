@@ -8,10 +8,15 @@ delete require.cache[require.resolve('../../config')];
 delete require.cache[require.resolve('../../utils/permissions')];
 
 const {
+  isUserInVoiceChannel,
   canManageTempVc,
   canRejectTarget,
+  canTransferTarget,
+  canClaimTempVc,
   buildInitialOverwrites,
-  applyLockState
+  applyLockState,
+  applyGhostState,
+  applyOwnerTransferOverwrites
 } = require('./permissions');
 
 function makeRecord(overrides = {}) {
@@ -337,4 +342,89 @@ test('applyLockState locks and unlocks channel permissions correctly', async () 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].id, 'guild-1');
   assert.deepEqual(calls[0].perms, { Connect: null });
+});
+
+test('applyGhostState hides and unhides channel permissions while preserving bot and owner access', async () => {
+  const calls = [];
+  const channel = {
+    guild: { id: 'guild-1' },
+    permissionOverwrites: {
+      edit: async (id, perms, options) => {
+        calls.push({ id, perms, options });
+      }
+    }
+  };
+  const record = makeRecord({ ownerId: 'owner-1' });
+
+  await applyGhostState(channel, record, true, 'bot-1');
+  assert.deepEqual(calls.find((c) => c.id === 'guild-1')?.perms, { ViewChannel: false });
+  assert.deepEqual(calls.find((c) => c.id === 'owner-1')?.perms, { ViewChannel: true, Connect: true });
+  assert.ok(calls.some((c) => c.id === 'bot-1'));
+
+  calls.length = 0;
+  await applyGhostState(channel, record, false, 'bot-1');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].perms, { ViewChannel: null });
+});
+
+test('canTransferTarget, canClaimTempVc, and applyOwnerTransferOverwrites enforce ownership rules', async () => {
+  const record = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' });
+
+  assert.equal(canTransferTarget('owner-1', null, record, 'bot-1').ok, false);
+  assert.equal(
+    canTransferTarget('owner-1', { id: 'bot-2', user: { id: 'bot-2', bot: true } }, record, 'bot-1').ok,
+    false
+  );
+  assert.equal(
+    canTransferTarget('owner-1', { id: 'owner-1', user: { id: 'owner-1', bot: false } }, record, 'bot-1').ok,
+    false
+  );
+  assert.equal(
+    canTransferTarget('owner-1', { id: 'u-2', user: { id: 'u-2', bot: false } }, record, 'bot-1').ok,
+    true
+  );
+
+  const channel = { id: 'vc-1', members: new Collection() };
+  const guildOwnerInside = {
+    voiceStates: {
+      cache: new Collection([
+        ['owner-1', { id: 'owner-1', channelId: 'vc-1' }],
+        ['u-2', { id: 'u-2', channelId: 'vc-1' }]
+      ])
+    }
+  };
+  assert.equal(isUserInVoiceChannel(guildOwnerInside, channel, 'u-2'), true);
+  assert.equal(
+    canClaimTempVc({ user: { id: 'owner-1' }, guild: guildOwnerInside }, channel, record).ok,
+    false
+  );
+  assert.equal(
+    canClaimTempVc({ user: { id: 'u-2' }, guild: guildOwnerInside }, channel, record).ok,
+    false
+  );
+  assert.equal(
+    canClaimTempVc({ user: { id: 'outsider' }, guild: guildOwnerInside }, channel, record).ok,
+    false
+  );
+
+  const guildOwnerLeft = {
+    voiceStates: {
+      cache: new Collection([['u-2', { id: 'u-2', channelId: 'vc-1' }]])
+    }
+  };
+  assert.equal(
+    canClaimTempVc({ user: { id: 'u-2' }, guild: guildOwnerLeft }, channel, record).ok,
+    true
+  );
+
+  const edits = [];
+  const mockChannel = {
+    permissionOverwrites: {
+      edit: async (id, perms, options) => edits.push({ id, perms, options })
+    }
+  };
+  await applyOwnerTransferOverwrites(mockChannel, 'u-2', 'bot-1');
+  assert.deepEqual(edits, [
+    { id: 'u-2', perms: { ViewChannel: true, Connect: true }, options: { type: OverwriteType.Member } }
+  ]);
 });

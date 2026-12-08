@@ -46,12 +46,14 @@ function makeInteraction({
   kind = 'button',
   values = [],
   fields = {},
-  fromMessage = true
+  fromMessage = true,
+  guild = null
 }) {
   const calls = [];
   const interaction = {
     customId,
     guildId: inGuild ? guildId : null,
+    guild,
     user: { id: userId },
     memberPermissions: new PermissionsBitField(permissions),
     message: ownerId ? { interactionMetadata: { user: { id: ownerId } } } : null,
@@ -157,7 +159,7 @@ test('tempVcView renders embed fields, Hub/Category/Log selects, and 5 action bu
   assert.equal(field('limit').value, 'Unlimited');
   assert.equal(field('log').value, 'Not set');
 
-  assert.equal(unconfigured.components.length, 4);
+  assert.equal(unconfigured.components.length, 5);
   const hubSelect = unconfigured.components[0].toJSON().components[0];
   assert.equal(hubSelect.custom_id, 'settings:tempvc:hub');
   assert.deepEqual(hubSelect.channel_types, [ChannelType.GuildVoice]);
@@ -228,10 +230,14 @@ test('opening Temp VC sub-panel via handleSettingsInteraction renders tempVcView
   assert.equal(interaction.calls.length, 2);
   assert.equal(interaction.calls[0].type, 'deferUpdate');
   assert.equal(interaction.calls[1].type, 'editReply');
-  assert.equal(interaction.calls[1].payload.components.length, 4);
+  assert.equal(interaction.calls[1].payload.components.length, 5);
   assert.equal(
     interaction.calls[1].payload.components[0].toJSON().components[0].custom_id,
     'settings:tempvc:hub'
+  );
+  assert.equal(
+    interaction.calls[1].payload.components[4].toJSON().components[0].custom_id,
+    'settings:tempvc:hubs'
   );
 });
 
@@ -452,4 +458,57 @@ test('direct handleTempVcSection and handleTempVcModal guard unknown modal custo
   await openPanel.deferUpdate();
   assert.equal(await handleTempVcSection(openPanel, undefined), true);
   assert.equal(openPanel.calls[1].type, 'editReply');
+});
+
+test('Temp VC Manage Hubs sub-view creates Duo preset hub and unlinks hubs via string select', async () => {
+  resetStubs();
+  const created = [];
+  let seq = 1;
+  const mockGuild = {
+    id: 'guild-1',
+    channels: {
+      create: async (opts) => {
+        const ch = { id: `ch-${seq++}`, name: opts.name, type: opts.type, parentId: opts.parent ?? null };
+        created.push(ch);
+        return ch;
+      }
+    }
+  };
+
+  const openHubs = makeInteraction({ customId: 'settings:tempvc:hubs', kind: 'button', guild: mockGuild });
+  assert.equal(await handleSettingsInteraction(openHubs), true);
+  const hubsRow = openHubs.calls[1].payload.components[0].toJSON().components;
+  assert.deepEqual(
+    hubsRow.map((b) => b.custom_id),
+    [
+      'settings:tempvc:hub-create:duo',
+      'settings:tempvc:hub-create:trio',
+      'settings:tempvc:hub-create:squad',
+      'settings:tempvc'
+    ]
+  );
+
+  const createDuo = makeInteraction({
+    customId: 'settings:tempvc:hub-create:duo',
+    kind: 'button',
+    guild: mockGuild
+  });
+  assert.equal(await handleSettingsInteraction(createDuo), true);
+  assert.equal(created.length, 2);
+  assert.equal(created[1].name, 'Join Duo');
+  const settingsAfterCreate = effectiveSettings('guild-1');
+  assert.equal(settingsAfterCreate.tempVcEnabled, true);
+  assert.equal(settingsAfterCreate.tempVcHubs.length, 1);
+  assert.equal(settingsAfterCreate.tempVcHubs[0].userLimit, 2);
+
+  const removeSelect = makeInteraction({
+    customId: 'settings:tempvc:hub-remove',
+    kind: 'stringSelect',
+    values: [created[1].id],
+    guild: mockGuild
+  });
+  assert.equal(await handleSettingsInteraction(removeSelect), true);
+  const settingsAfterRemove = effectiveSettings('guild-1');
+  assert.equal(settingsAfterRemove.tempVcHubs.length, 0);
+  assert.equal(settingsAfterRemove.tempVcEnabled, false);
 });

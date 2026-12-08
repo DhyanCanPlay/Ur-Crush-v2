@@ -1,31 +1,68 @@
 /**
- * In-VC control panel builder, interaction router, and rename rate-limit guard
- * for temporary voice channels.
+ * In-VC Components V2 control panel builder, interaction router, and rename
+ * rate-limit guard for temporary voice channels.
  */
 const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
+  ContainerBuilder,
+  MessageFlags,
   ModalBuilder,
   OverwriteType,
+  Routes,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder
 } = require('discord.js');
 const { getTempVc, saveTempVc, removeTempVc } = require('../../data/tempVoice');
 const { MAX_CHANNEL_NAME_LENGTH, sanitizeChannelName } = require('./naming');
-const { applyLockState, canManageTempVc, canRejectTarget } = require('./permissions');
+const { PRESET_ORDER, TEMP_VC_PRESETS, getPreset } = require('./hubs');
+const {
+  applyGhostState,
+  applyLockState,
+  applyOwnerTransferOverwrites,
+  canClaimTempVc,
+  canManageTempVc,
+  canRejectTarget,
+  canTransferTarget
+} = require('./permissions');
 const { logTempVcEvent } = require('./logger');
 const E = require('../../emoji');
 
 const RENAME_LIMIT = 2;
 const RENAME_WINDOW_MS = 10 * 60 * 1000;
-const PANEL_FOOTER = 'Only the room owner or server admins can use these controls.';
+const MAX_VOICE_STATUS_LENGTH = 500;
+const INVITE_MAX_AGE_SECONDS = 3600;
+const PANEL_FOOTER =
+  'Only the room owner or server admins can manage this room. Use Claim if the owner leaves.';
 
-const BUTTON_ACTIONS = new Set(['rename', 'limit', 'lock', 'permit', 'reject']);
-const MODAL_ACTIONS = new Set(['rename', 'limit']);
-const SELECT_ACTIONS = new Set(['permit', 'reject']);
+const ACCENT_COLORS = {
+  open: 0x5865f2,
+  locked: 0xf1c40f,
+  ghosted: 0x99aab5
+};
+
+const BUTTON_ACTIONS = new Set([
+  'rename',
+  'limit',
+  'status',
+  'lock',
+  'ghost',
+  'permit',
+  'reject',
+  'invite',
+  'transfer',
+  'claim'
+]);
+const MODAL_ACTIONS = new Set(['rename', 'limit', 'status']);
+const USER_SELECT_ACTIONS = new Set(['permit', 'reject', 'invite', 'transfer']);
+const STRING_SELECT_ACTIONS = new Set(['preset']);
 
 /** channelId -> sorted number[] of rename timestamps within RENAME_WINDOW_MS */
 const renameTimestamps = new Map();
@@ -100,29 +137,33 @@ async function replyIfRenameRateLimited(interaction, channelId) {
   return true;
 }
 
+function sanitizeVoiceStatus(rawStatus) {
+  if (typeof rawStatus !== 'string') return '';
+  return rawStatus.replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_VOICE_STATUS_LENGTH).trim();
+}
+
+function clipText(text, max = 120) {
+  const str = String(text);
+  return str.length > max ? `${str.slice(0, max - 1)}…` : str;
+}
+
+function resolveAccentColor(record) {
+  if (record?.hidden) return ACCENT_COLORS.ghosted;
+  if (record?.locked) return ACCENT_COLORS.locked;
+  return ACCENT_COLORS.open;
+}
+
 /**
- * Builds the in-VC control panel embed and 5-button action row.
+ * Builds the in-VC Discord Components V2 Container control panel payload.
  */
 function buildPanelPayload(channel, record) {
   const channelName = channel?.name || 'Temp VC';
   const userLimit = channel?.userLimit ? String(channel.userLimit) : 'Unlimited';
+  const accessText = record.locked ? `${E.offline} Locked` : `${E.online} Unlocked`;
+  const visibilityText = record.hidden ? `${E.offline} Ghosted` : `${E.online} Visible`;
+  const statusText = record.voiceStatus ? clipText(record.voiceStatus, 120) : 'None';
 
-  const embed = new EmbedBuilder()
-    .setColor(record.locked ? 0xf1c40f : 0x5865f2)
-    .setTitle(`${E.channel} Temp VC Controls`)
-    .setDescription(`Room: **${channelName}**`)
-    .addFields(
-      { name: `${E.user} Owner`, value: `<@${record.ownerId}>`, inline: true },
-      {
-        name: `${record.locked ? E.offline : E.online} Status`,
-        value: record.locked ? 'Locked' : 'Unlocked',
-        inline: true
-      },
-      { name: `${E.settings} User Limit`, value: userLimit, inline: true }
-    )
-    .setFooter({ text: PANEL_FOOTER });
-
-  const row = new ActionRowBuilder().addComponents(
+  const roomRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`tempvc:rename:${record.channelId}`)
       .setLabel('Rename')
@@ -132,9 +173,20 @@ function buildPanelPayload(channel, record) {
       .setLabel('Limit')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
+      .setCustomId(`tempvc:status:${record.channelId}`)
+      .setLabel('Status')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
       .setCustomId(`tempvc:lock:${record.channelId}`)
       .setLabel(record.locked ? 'Unlock' : 'Lock')
       .setStyle(record.locked ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`tempvc:ghost:${record.channelId}`)
+      .setLabel(record.hidden ? 'Unhide' : 'Ghost')
+      .setStyle(record.hidden ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  );
+
+  const accessRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`tempvc:permit:${record.channelId}`)
       .setLabel('Permit')
@@ -142,10 +194,63 @@ function buildPanelPayload(channel, record) {
     new ButtonBuilder()
       .setCustomId(`tempvc:reject:${record.channelId}`)
       .setLabel('Reject')
-      .setStyle(ButtonStyle.Danger)
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`tempvc:invite:${record.channelId}`)
+      .setLabel('Invite')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`tempvc:transfer:${record.channelId}`)
+      .setLabel('Transfer')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`tempvc:claim:${record.channelId}`)
+      .setLabel('Claim')
+      .setStyle(ButtonStyle.Secondary)
   );
 
-  return { embeds: [embed], components: [row] };
+  const presetMenu = new StringSelectMenuBuilder()
+    .setCustomId(`tempvc:select:preset:${record.channelId}`)
+    .setPlaceholder('Quick limit template (Duo / Trio / Squad / Unlimited)')
+    .addOptions(
+      PRESET_ORDER.map((presetId) => {
+        const preset = TEMP_VC_PRESETS[presetId];
+        const label = preset.userLimit ? `${preset.label} (${preset.userLimit})` : preset.label;
+        return new StringSelectMenuOptionBuilder()
+          .setLabel(label)
+          .setDescription(preset.description)
+          .setValue(preset.id);
+      })
+    );
+
+  const presetRow = new ActionRowBuilder().addComponents(presetMenu);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(resolveAccentColor(record))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### ${E.channel} Temp VC Controls — **${channelName}**`
+      ),
+      new TextDisplayBuilder().setContent(
+        [
+          `${E.crown} **Owner:** <@${record.ownerId}>  •  **Access:** ${accessText}  •  **Visibility:** ${visibilityText}`,
+          `${E.settings} **User Limit:** ${userLimit}  •  ${E.info} **Status:** ${statusText}`
+        ].join('\n')
+      )
+    )
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addActionRowComponents(roomRow, accessRow, presetRow)
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${PANEL_FOOTER}`));
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2
+  };
 }
 
 function parseCustomId(interaction) {
@@ -161,8 +266,25 @@ function parseCustomId(interaction) {
   }
 
   if (interaction.isUserSelectMenu?.()) {
-    if (parts.length === 4 && parts[1] === 'select' && SELECT_ACTIONS.has(parts[2]) && parts[3]) {
+    if (
+      parts.length === 4 &&
+      parts[1] === 'select' &&
+      USER_SELECT_ACTIONS.has(parts[2]) &&
+      parts[3]
+    ) {
       return { kind: 'select', action: parts[2], channelId: parts[3] };
+    }
+    return null;
+  }
+
+  if (interaction.isStringSelectMenu?.()) {
+    if (
+      parts.length === 4 &&
+      parts[1] === 'select' &&
+      STRING_SELECT_ACTIONS.has(parts[2]) &&
+      parts[3]
+    ) {
+      return { kind: 'stringSelect', action: parts[2], channelId: parts[3] };
     }
     return null;
   }
@@ -177,15 +299,29 @@ function parseCustomId(interaction) {
   return null;
 }
 
-function buildTextInputModal({ customId, title, inputId, label, value, maxLength }) {
+function buildTextInputModal({
+  customId,
+  title,
+  inputId,
+  label,
+  value,
+  maxLength,
+  required = true,
+  placeholder = null
+}) {
   const input = new TextInputBuilder()
     .setCustomId(inputId)
     .setLabel(label)
     .setStyle(TextInputStyle.Short)
-    .setMinLength(1)
     .setMaxLength(maxLength)
-    .setRequired(true);
+    .setRequired(required);
 
+  if (required) {
+    input.setMinLength(1);
+  }
+  if (placeholder) {
+    input.setPlaceholder(placeholder);
+  }
   if (typeof value === 'string' && value.length > 0) {
     input.setValue(value.slice(0, maxLength));
   }
@@ -196,12 +332,12 @@ function buildTextInputModal({ customId, title, inputId, label, value, maxLength
     .addComponents(new ActionRowBuilder().addComponents(input));
 }
 
-async function replyUserSelect({ interaction, customId, placeholder, prompt }) {
+async function replyUserSelect({ interaction, customId, placeholder, prompt, maxValues = 5 }) {
   const select = new UserSelectMenuBuilder()
     .setCustomId(customId)
     .setPlaceholder(placeholder)
     .setMinValues(1)
-    .setMaxValues(5);
+    .setMaxValues(maxValues);
 
   await interaction.reply({
     content: prompt,
@@ -267,6 +403,68 @@ async function handleDiscordActionError(error, channelId, respond, missingPermis
   return false;
 }
 
+async function applyChannelVoiceStatus(channel, interaction, status) {
+  if (typeof channel?.setStatus === 'function') {
+    await channel.setStatus(status);
+    return;
+  }
+  const rest = channel?.client?.rest || interaction?.client?.rest;
+  if (!rest || typeof rest.put !== 'function') {
+    throw new Error('Discord REST client is unavailable for voice status updates.');
+  }
+  await rest.put(Routes.channelVoiceStatus(channel.id), { body: { status } });
+}
+
+async function resolveGuildMember(guild, userId) {
+  if (!guild?.members) return null;
+  return (
+    guild.members.cache?.get(userId) ||
+    (await guild.members.fetch?.(userId).catch(() => null)) ||
+    null
+  );
+}
+
+async function handleClaimButton(interaction, channel, record) {
+  const check = canClaimTempVc(interaction, channel, record);
+  if (!check.ok) {
+    await interaction.reply({ content: check.reason, ephemeral: true });
+    return true;
+  }
+
+  await interaction.deferUpdate();
+  const previousOwnerId = record.ownerId;
+  const newOwnerId = interaction.user.id;
+  const botUserId = interaction.client?.user?.id || null;
+
+  try {
+    await applyOwnerTransferOverwrites(channel, newOwnerId, botUserId);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      record.channelId,
+      (content) => interaction.followUp({ content, ephemeral: true }),
+      'I am missing permissions to transfer ownership of this voice channel (check **Manage Permissions**).'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const updated = await saveTempVc({ ...record, ownerId: newOwnerId });
+  await interaction.editReply(buildPanelPayload(channel, updated));
+  await interaction.followUp({
+    content: `${E.crown} You claimed ownership of **${channel.name || 'this voice channel'}**.`,
+    ephemeral: true
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'claim',
+    channelId: record.channelId,
+    channelName: channel.name,
+    previousOwnerId,
+    newOwnerId
+  });
+  return true;
+}
+
 async function handleButton(interaction, action, channel, record) {
   const { channelId } = record;
 
@@ -300,6 +498,22 @@ async function handleButton(interaction, action, channel, record) {
     return true;
   }
 
+  if (action === 'status') {
+    await interaction.showModal(
+      buildTextInputModal({
+        customId: `tempvc:modal:status:${channelId}`,
+        title: 'Set Voice Channel Status',
+        inputId: 'status',
+        label: 'Voice Status (leave blank to clear)',
+        value: record.voiceStatus || '',
+        maxLength: MAX_VOICE_STATUS_LENGTH,
+        required: false,
+        placeholder: 'e.g. Chill gaming, Studying, Ranked Duo...'
+      })
+    );
+    return true;
+  }
+
   if (action === 'lock') {
     await interaction.deferUpdate();
     const nextLocked = !record.locked;
@@ -327,6 +541,33 @@ async function handleButton(interaction, action, channel, record) {
     return true;
   }
 
+  if (action === 'ghost') {
+    await interaction.deferUpdate();
+    const nextHidden = !record.hidden;
+    try {
+      await applyGhostState(channel, record, nextHidden, interaction.client?.user?.id || null);
+    } catch (error) {
+      const handled = await handleDiscordActionError(
+        error,
+        channelId,
+        (content) => interaction.followUp({ content, ephemeral: true }),
+        'I am missing permissions to hide or unhide this voice channel (check **Manage Channels** and **Manage Permissions**).'
+      );
+      if (handled) return true;
+      throw error;
+    }
+    const updated = await saveTempVc({ ...record, hidden: nextHidden });
+    await interaction.editReply(buildPanelPayload(channel, updated));
+    void logTempVcEvent(interaction.guild, {
+      type: 'ghost',
+      channelId,
+      channelName: channel.name,
+      actorId: interaction.user.id,
+      hidden: nextHidden
+    });
+    return true;
+  }
+
   if (action === 'permit') {
     await replyUserSelect({
       interaction,
@@ -343,6 +584,27 @@ async function handleButton(interaction, action, channel, record) {
       customId: `tempvc:select:reject:${channelId}`,
       placeholder: 'Select up to 5 users to reject',
       prompt: 'Select the user(s) to remove and block from this voice channel:'
+    });
+    return true;
+  }
+
+  if (action === 'invite') {
+    await replyUserSelect({
+      interaction,
+      customId: `tempvc:select:invite:${channelId}`,
+      placeholder: 'Select up to 5 users to invite',
+      prompt: 'Select the user(s) to permit and DM an invite link to this voice channel:'
+    });
+    return true;
+  }
+
+  if (action === 'transfer') {
+    await replyUserSelect({
+      interaction,
+      customId: `tempvc:select:transfer:${channelId}`,
+      placeholder: 'Select a new room owner',
+      prompt: 'Select the member to transfer ownership of this voice channel to:',
+      maxValues: 1
     });
     return true;
   }
@@ -443,10 +705,90 @@ async function handleLimitModal(interaction, channel, record) {
   return true;
 }
 
+async function handleStatusModal(interaction, channel, record) {
+  const { channelId } = record;
+  const cleanStatus = sanitizeVoiceStatus(interaction.fields.getTextInputValue('status'));
+
+  await interaction.deferReply({ ephemeral: true });
+
+  try {
+    await applyChannelVoiceStatus(channel, interaction, cleanStatus);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      channelId,
+      (content) => interaction.editReply({ content }),
+      'I am missing the **Set Voice Channel Status** permission for this voice channel.'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const updated = await saveTempVc({ ...record, voiceStatus: cleanStatus || null });
+  await refreshPanelMessage(channel, updated);
+
+  await interaction.editReply({
+    content: cleanStatus
+      ? `Voice status updated to **${cleanStatus}**.`
+      : 'Voice status cleared.'
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'status',
+    channelId,
+    channelName: channel.name,
+    actorId: interaction.user.id,
+    status: cleanStatus || null
+  });
+  return true;
+}
+
 async function handleModal(interaction, action, channel, record) {
   if (action === 'rename') return handleRenameModal(interaction, channel, record);
   if (action === 'limit') return handleLimitModal(interaction, channel, record);
+  if (action === 'status') return handleStatusModal(interaction, channel, record);
   return false;
+}
+
+async function handlePresetSelect(interaction, channel, record) {
+  const preset = getPreset(interaction.values?.[0]);
+  if (!preset) {
+    await interaction.reply({ content: 'Unknown room template.', ephemeral: true });
+    return true;
+  }
+
+  await interaction.deferUpdate();
+
+  let updatedChannel;
+  try {
+    updatedChannel = await channel.setUserLimit(preset.userLimit);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      record.channelId,
+      (content) => interaction.followUp({ content, ephemeral: true }),
+      'I am missing permissions to update the user limit (check **Manage Channels**).'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const viewChannel = withChannelMetadata(channel, updatedChannel, { userLimit: preset.userLimit });
+  await interaction.editReply(buildPanelPayload(viewChannel, record));
+  await interaction.followUp({
+    content: preset.userLimit
+      ? `Applied **${preset.label}** template (user limit set to **${preset.userLimit}**).`
+      : 'Applied **Unlimited** template (user limit removed).',
+    ephemeral: true
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'limit',
+    channelId: record.channelId,
+    channelName: channel.name,
+    actorId: interaction.user.id,
+    limit: preset.userLimit,
+    preset: preset.label
+  });
+  return true;
 }
 
 async function handlePermitSelect(interaction, channel, record) {
@@ -461,7 +803,7 @@ async function handlePermitSelect(interaction, channel, record) {
     try {
       await channel.permissionOverwrites.edit(
         userId,
-        { Connect: true },
+        { ViewChannel: true, Connect: true },
         { type: OverwriteType.Member }
       );
       permitted.push(`<@${userId}>`);
@@ -519,10 +861,7 @@ async function handleRejectSelect(interaction, channel, record) {
   let missingOverwritePermissions = false;
 
   for (const userId of interaction.values || []) {
-    const member =
-      interaction.guild?.members?.cache?.get(userId) ||
-      (await interaction.guild?.members?.fetch?.(userId).catch(() => null)) ||
-      null;
+    const member = await resolveGuildMember(interaction.guild, userId);
 
     const check = canRejectTarget(interaction.user.id, member, record, botUserId);
     if (!check.ok) {
@@ -553,7 +892,10 @@ async function handleRejectSelect(interaction, channel, record) {
       continue;
     }
 
-    if (member.voice?.channelId === record.channelId && typeof member.voice.disconnect === 'function') {
+    if (
+      member.voice?.channelId === record.channelId &&
+      typeof member.voice.disconnect === 'function'
+    ) {
       try {
         await member.voice.disconnect('Rejected from temporary voice channel');
       } catch (error) {
@@ -609,8 +951,183 @@ async function handleRejectSelect(interaction, channel, record) {
   return true;
 }
 
+async function handleInviteSelect(interaction, channel, record) {
+  await interaction.deferReply({ ephemeral: true });
+
+  const selectedIds = interaction.values || [];
+  if (!selectedIds.length) {
+    await interaction.editReply({ content: 'No users were selected.' });
+    return true;
+  }
+
+  let invite;
+  try {
+    invite = await channel.createInvite({
+      maxAge: INVITE_MAX_AGE_SECONDS,
+      maxUses: Math.max(selectedIds.length + 2, 5),
+      unique: true,
+      reason: `Temp VC invite by ${interaction.user.id}`
+    });
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      record.channelId,
+      (content) => interaction.editReply({ content }),
+      'I am missing the **Create Invite** permission for this voice channel.'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const inviteUrl = invite?.url || (invite?.code ? `https://discord.gg/${invite.code}` : null);
+  const invited = [];
+  const dmClosed = [];
+  const skipped = [];
+  let missingOverwritePermissions = false;
+
+  for (const userId of selectedIds) {
+    const member = await resolveGuildMember(interaction.guild, userId);
+    if (!member) {
+      skipped.push(`<@${userId}> (member not found in this server)`);
+      continue;
+    }
+    if (member.user?.bot) {
+      skipped.push(`<@${userId}> (cannot invite bots)`);
+      continue;
+    }
+
+    try {
+      await channel.permissionOverwrites.edit(
+        userId,
+        { ViewChannel: true, Connect: true },
+        { type: OverwriteType.Member }
+      );
+    } catch (error) {
+      if (error?.code === 10003) {
+        await evictStaleTempVc(record.channelId);
+        await interaction.editReply({
+          content: 'This temporary voice channel no longer exists.'
+        });
+        return true;
+      }
+      if (error?.code === 50013) {
+        missingOverwritePermissions = true;
+        skipped.push(`<@${userId}> (missing Manage Permissions)`);
+      } else {
+        skipped.push(`<@${userId}> (${error?.message || 'Permission error'})`);
+      }
+      continue;
+    }
+
+    const dmSender =
+      typeof member.send === 'function'
+        ? (payload) => member.send(payload)
+        : typeof member.user?.send === 'function'
+          ? (payload) => member.user.send(payload)
+          : null;
+
+    if (dmSender && inviteUrl) {
+      try {
+        await dmSender({
+          content: `${E.channel} <@${interaction.user.id}> invited you to join **${channel.name || 'a voice channel'}** in **${interaction.guild?.name || 'this server'}**:\n${inviteUrl}`
+        });
+        invited.push(`<@${userId}>`);
+      } catch {
+        dmClosed.push(`<@${userId}>`);
+      }
+    } else {
+      dmClosed.push(`<@${userId}>`);
+    }
+  }
+
+  if (missingOverwritePermissions && !invited.length && !dmClosed.length) {
+    await interaction.editReply({
+      content:
+        'I am missing permissions to permit invited users in this voice channel (check **Manage Permissions**).'
+    });
+    return true;
+  }
+
+  const lines = [];
+  if (invited.length) {
+    lines.push(`Permitted and sent a DM invite to ${invited.join(', ')}.`);
+  }
+  if (dmClosed.length) {
+    lines.push(
+      `Permitted ${dmClosed.join(', ')}, but could not DM them (DMs closed). Share this invite link directly:\n${inviteUrl || 'Invite link unavailable'}`
+    );
+  }
+  if (skipped.length) {
+    lines.push(`Skipped: ${skipped.join('; ')}`);
+  }
+
+  await interaction.editReply({
+    content: lines.length ? lines.join('\n') : 'No users were invited.'
+  });
+
+  if (invited.length || dmClosed.length) {
+    void logTempVcEvent(interaction.guild, {
+      type: 'invite',
+      channelId: record.channelId,
+      channelName: channel.name,
+      actorId: interaction.user.id,
+      targets: invited.length ? invited : dmClosed,
+      dmClosed: invited.length ? dmClosed : []
+    });
+  }
+  return true;
+}
+
+async function handleTransferSelect(interaction, channel, record) {
+  await interaction.deferReply({ ephemeral: true });
+
+  const targetId = interaction.values?.[0];
+  if (!targetId) {
+    await interaction.editReply({ content: 'No member was selected.' });
+    return true;
+  }
+
+  const botUserId = interaction.client?.user?.id || null;
+  const targetMember = await resolveGuildMember(interaction.guild, targetId);
+  const check = canTransferTarget(interaction.user.id, targetMember, record, botUserId);
+  if (!check.ok) {
+    await interaction.editReply({ content: check.reason });
+    return true;
+  }
+
+  try {
+    await applyOwnerTransferOverwrites(channel, targetId, botUserId);
+  } catch (error) {
+    const handled = await handleDiscordActionError(
+      error,
+      record.channelId,
+      (content) => interaction.editReply({ content }),
+      'I am missing permissions to transfer ownership of this voice channel (check **Manage Permissions**).'
+    );
+    if (handled) return true;
+    throw error;
+  }
+
+  const previousOwnerId = record.ownerId;
+  const updated = await saveTempVc({ ...record, ownerId: targetId });
+  await refreshPanelMessage(channel, updated);
+
+  await interaction.editReply({
+    content: `${E.crown} Transferred ownership of **${channel.name || 'this voice channel'}** to <@${targetId}>.`
+  });
+  void logTempVcEvent(interaction.guild, {
+    type: 'transfer',
+    channelId: record.channelId,
+    channelName: channel.name,
+    actorId: interaction.user.id,
+    previousOwnerId,
+    newOwnerId: targetId
+  });
+  return true;
+}
+
 /**
- * Routes `tempvc:*` button, user-select, and modal interactions.
+ * Routes `tempvc:*` button, user-select, string-select, and modal interactions.
  * Returns `true` when the interaction belongs to Temp VC, `false` otherwise.
  */
 async function handleTempVcInteraction(interaction) {
@@ -648,6 +1165,10 @@ async function handleTempVcInteraction(interaction) {
     return true;
   }
 
+  if (kind === 'button' && action === 'claim') {
+    return handleClaimButton(interaction, channel, record);
+  }
+
   if (!canManageTempVc(interaction, record)) {
     await interaction.reply({
       content: 'Only the room owner or a server admin can manage this voice channel.',
@@ -658,18 +1179,25 @@ async function handleTempVcInteraction(interaction) {
 
   if (kind === 'button') return handleButton(interaction, action, channel, record);
   if (kind === 'modal') return handleModal(interaction, action, channel, record);
+  if (kind === 'stringSelect') {
+    if (action === 'preset') return handlePresetSelect(interaction, channel, record);
+  }
   if (kind === 'select') {
     if (action === 'permit') return handlePermitSelect(interaction, channel, record);
     if (action === 'reject') return handleRejectSelect(interaction, channel, record);
+    if (action === 'invite') return handleInviteSelect(interaction, channel, record);
+    if (action === 'transfer') return handleTransferSelect(interaction, channel, record);
   }
 
   return false;
 }
 
 module.exports = {
+  MAX_VOICE_STATUS_LENGTH,
   buildPanelPayload,
   handleTempVcInteraction,
   checkRenameAllowance,
   recordRename,
-  clearRenameHistory
+  clearRenameHistory,
+  sanitizeVoiceStatus
 };

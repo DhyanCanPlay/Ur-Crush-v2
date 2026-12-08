@@ -1,8 +1,9 @@
 /**
  * `/settings` -> Temp VC.
  *
- * Configures Join-to-Create temporary voice channels: hub channel, optional
- * spawn category, enabled state, room name template, and default user limit.
+ * Configures Join-to-Create temporary voice channels: multiple hubs
+ * (including Duo / Trio / Squad templates), spawn category, activity log
+ * channel, enabled state, room name template, and default user limit.
  */
 const {
   ActionRowBuilder,
@@ -12,11 +13,20 @@ const {
   ChannelType,
   EmbedBuilder,
   ModalBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
   TextInputBuilder,
   TextInputStyle
 } = require('discord.js');
 const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
 const { parseSetting } = require('../../data/settings');
+const {
+  formatHubSummary,
+  getConfiguredHubs,
+  getPreset,
+  removeHub,
+  upsertHub
+} = require('../../features/tempvc/hubs');
 const { applyView } = require('../../utils/respond');
 const E = require('../../emoji');
 
@@ -28,16 +38,26 @@ function button(customId, label, style, emoji) {
   return built;
 }
 
+function formatHubsField(settings) {
+  const hubs = getConfiguredHubs(settings);
+  if (!hubs.length) return 'Not set';
+  if (hubs.length === 1 && hubs[0].preset === 'custom') {
+    return `<#${hubs[0].channelId}>`;
+  }
+  return hubs.map(formatHubSummary).join('\n').slice(0, 1024);
+}
+
 function tempVcEmbed(settings) {
   const enabled = Boolean(settings.tempVcEnabled);
   const template = settings.tempVcNameTemplate || DEFAULT_TEMPLATE;
   const userLimit = settings.tempVcDefaultUserLimit ? String(settings.tempVcDefaultUserLimit) : 'Unlimited';
+  const hubs = getConfiguredHubs(settings);
 
   return new EmbedBuilder()
     .setColor(enabled ? 0x57f287 : 0x95a5a6)
     .setTitle(`${E.channel} Temp VC`)
     .setDescription(
-      'Members who join the hub voice channel get their own temporary room with owner controls.'
+      'Members who join a configured hub voice channel get their own temporary room with owner controls.'
     )
     .addFields(
       {
@@ -46,9 +66,9 @@ function tempVcEmbed(settings) {
         inline: true
       },
       {
-        name: `${E.channel} Hub channel`,
-        value: settings.tempVcHubChannelId ? `<#${settings.tempVcHubChannelId}>` : 'Not set',
-        inline: true
+        name: `${E.channel} ${hubs.length > 1 ? `Hub channels (${hubs.length})` : 'Hub channel'}`,
+        value: formatHubsField(settings),
+        inline: hubs.length <= 1
       },
       {
         name: `${E.settings} Spawn category`,
@@ -83,7 +103,7 @@ function tempVcView(settings) {
       new ActionRowBuilder().addComponents(
         new ChannelSelectMenuBuilder()
           .setCustomId('settings:tempvc:hub')
-          .setPlaceholder('Select Join-to-Create hub voice channel')
+          .setPlaceholder('Add or select a Join-to-Create hub voice channel')
           .addChannelTypes(ChannelType.GuildVoice)
           .setMinValues(1)
           .setMaxValues(1)
@@ -115,9 +135,67 @@ function tempVcView(settings) {
         button('settings:tempvc:clear-category', 'Clear Category', ButtonStyle.Secondary, E.trash),
         button('settings:tempvc:clear-log', 'Clear Log', ButtonStyle.Secondary, E.trash),
         button('settings:home', 'Back', ButtonStyle.Secondary, E.back)
+      ),
+      new ActionRowBuilder().addComponents(
+        button('settings:tempvc:hubs', 'Manage Hubs & Presets', ButtonStyle.Primary, E.channel)
       )
     ]
   };
+}
+
+/** Sub-view for managing multiple hubs and creating Duo / Trio / Squad preset hubs. */
+function tempVcHubsView(settings) {
+  const hubs = getConfiguredHubs(settings);
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle(`${E.channel} Temp VC Hubs (${hubs.length})`)
+    .setDescription(
+      'Create quick **Duo**, **Trio**, or **Squad** Join-to-Create hubs or unlink existing ones.'
+    )
+    .addFields({
+      name: 'Configured Hubs',
+      value: hubs.length ? hubs.map((h) => `• ${formatHubSummary(h)}`).join('\n').slice(0, 1024) : 'None'
+    });
+
+  const components = [];
+
+  if (hubs.length > 0) {
+    components.push(
+      new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId('settings:tempvc:hub-remove')
+          .setPlaceholder('Select a hub to unlink')
+          .setMinValues(1)
+          .setMaxValues(1)
+          .addOptions(
+            hubs.slice(0, 25).map((hub) =>
+              new StringSelectMenuOptionBuilder()
+                .setLabel(
+                  `${hub.preset !== 'custom' ? `[${hub.preset.toUpperCase()}] ` : ''}${hub.nameTemplate}`.slice(
+                    0,
+                    100
+                  )
+                )
+                .setDescription(
+                  `Channel ID: ${hub.channelId} · Limit: ${hub.userLimit || 'Unlimited'}`
+                )
+                .setValue(hub.channelId)
+            )
+          )
+      )
+    );
+  }
+
+  components.push(
+    new ActionRowBuilder().addComponents(
+      button('settings:tempvc:hub-create:duo', '+ Duo Hub (2)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:trio', '+ Trio Hub (3)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:squad', '+ Squad Hub (4)', ButtonStyle.Success, E.add),
+      button('settings:tempvc', 'Back', ButtonStyle.Secondary, E.back)
+    )
+  );
+
+  return { embeds: [embed], components };
 }
 
 function tempVcModal(settings) {
@@ -153,12 +231,101 @@ function tempVcModal(settings) {
     );
 }
 
-async function handleTempVcSection(interaction, action) {
+async function sendEphemeralNotice(interaction, content) {
+  const notice = { content, ephemeral: true };
+  if (interaction.deferred || interaction.replied) {
+    await interaction.followUp(notice);
+  } else {
+    await interaction.reply(notice);
+  }
+}
+
+async function handlePresetHubCreate(interaction, settings, presetKey) {
+  const preset = getPreset(presetKey);
+  if (!preset || !interaction.guild?.channels?.create) {
+    await sendEphemeralNotice(interaction, `${E.warning} Unable to create preset hub channel here.`);
+    await applyView(interaction, tempVcHubsView(settings));
+    return true;
+  }
+
+  let parentId = settings.tempVcCategoryId || null;
+  let createdCategory = null;
+  try {
+    if (!parentId) {
+      createdCategory = await interaction.guild.channels.create({
+        name: 'Temp Voice',
+        type: ChannelType.GuildCategory,
+        reason: `Temp VC ${preset.label} hub setup`
+      });
+      parentId = createdCategory.id;
+    }
+
+    const createdHub = await interaction.guild.channels.create({
+      name: preset.defaultHubName,
+      type: ChannelType.GuildVoice,
+      parent: parentId,
+      reason: `Temp VC ${preset.label} hub setup`
+    });
+
+    const { hubs, primaryHubChannelId } = upsertHub(settings, {
+      channelId: createdHub.id,
+      categoryId: parentId,
+      nameTemplate: preset.defaultNameTemplate,
+      userLimit: preset.userLimit,
+      preset: preset.id
+    });
+
+    await updateGuildSetting(interaction.guildId, 'tempVcHubs', hubs);
+    await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', primaryHubChannelId);
+    if (!settings.tempVcCategoryId && parentId) {
+      await updateGuildSetting(interaction.guildId, 'tempVcCategoryId', parentId);
+    }
+    await updateGuildSetting(interaction.guildId, 'tempVcEnabled', true);
+
+    await sendEphemeralNotice(
+      interaction,
+      `${E.check} Created **${preset.label}** hub <#${createdHub.id}> (limit: **${preset.userLimit}**).`
+    );
+  } catch (error) {
+    if (createdCategory) {
+      await createdCategory.delete?.('Rollback failed preset hub creation').catch(() => {});
+    }
+    await sendEphemeralNotice(
+      interaction,
+      `${E.warning} Could not create **${preset.label}** hub (${error?.message || 'missing permissions'}).`
+    );
+  }
+
+  await applyView(interaction, tempVcHubsView(await getGuildSettings(interaction.guildId)));
+  return true;
+}
+
+async function handleTempVcSection(interaction, action, rest = []) {
   const { guildId } = interaction;
   const settings = await getGuildSettings(guildId);
 
   if (!action) {
     await applyView(interaction, tempVcView(settings));
+    return true;
+  }
+
+  if (action === 'hubs') {
+    await applyView(interaction, tempVcHubsView(settings));
+    return true;
+  }
+
+  if (action === 'hub-create') {
+    return handlePresetHubCreate(interaction, settings, rest[0]);
+  }
+
+  if (action === 'hub-remove' && interaction.isStringSelectMenu() && interaction.values?.[0]) {
+    const { hubs, primaryHubChannelId } = removeHub(settings, interaction.values[0]);
+    await updateGuildSetting(guildId, 'tempVcHubs', hubs);
+    await updateGuildSetting(guildId, 'tempVcHubChannelId', primaryHubChannelId);
+    if (hubs.length === 0) {
+      await updateGuildSetting(guildId, 'tempVcEnabled', false);
+    }
+    await applyView(interaction, tempVcHubsView(await getGuildSettings(guildId)));
     return true;
   }
 
@@ -168,23 +335,32 @@ async function handleTempVcSection(interaction, action) {
   }
 
   if (action === 'toggle') {
-    if (!settings.tempVcEnabled && !settings.tempVcHubChannelId) {
-      const notice = {
-        content: 'Pick a Join-to-Create hub voice channel first (or run `/tempvc setup`).',
-        ephemeral: true
-      };
-      if (interaction.deferred || interaction.replied) {
-        await interaction.followUp(notice);
-      } else {
-        await interaction.reply(notice);
-      }
+    const configuredHubs = getConfiguredHubs(settings);
+    if (!settings.tempVcEnabled && configuredHubs.length === 0) {
+      await sendEphemeralNotice(
+        interaction,
+        'Pick a Join-to-Create hub voice channel first (or run `/tempvc setup`).'
+      );
       await applyView(interaction, tempVcView(settings));
       return true;
     }
     await updateGuildSetting(guildId, 'tempVcEnabled', !settings.tempVcEnabled);
   } else if (action === 'hub' && interaction.isChannelSelectMenu() && interaction.values?.[0]) {
-    await updateGuildSetting(guildId, 'tempVcHubChannelId', interaction.values[0]);
-    await updateGuildSetting(guildId, 'tempVcEnabled', true);
+    const channelId = interaction.values[0];
+    try {
+      const { hubs, primaryHubChannelId } = upsertHub(settings, {
+        channelId,
+        categoryId: settings.tempVcCategoryId ?? null,
+        nameTemplate: settings.tempVcNameTemplate || DEFAULT_TEMPLATE,
+        userLimit: settings.tempVcDefaultUserLimit ?? 0,
+        preset: 'custom'
+      });
+      await updateGuildSetting(guildId, 'tempVcHubs', hubs);
+      await updateGuildSetting(guildId, 'tempVcHubChannelId', primaryHubChannelId || channelId);
+      await updateGuildSetting(guildId, 'tempVcEnabled', true);
+    } catch (error) {
+      await sendEphemeralNotice(interaction, `${E.warning} ${error.message}`);
+    }
   } else if (action === 'category' && interaction.isChannelSelectMenu() && interaction.values?.[0]) {
     await updateGuildSetting(guildId, 'tempVcCategoryId', interaction.values[0]);
   } else if (action === 'log' && interaction.isChannelSelectMenu() && interaction.values?.[0]) {
@@ -226,6 +402,7 @@ async function handleTempVcModal(interaction) {
 
 module.exports = {
   tempVcView,
+  tempVcHubsView,
   handleTempVcSection,
   handleTempVcModal
 };

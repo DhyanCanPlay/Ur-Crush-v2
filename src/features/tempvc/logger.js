@@ -14,10 +14,16 @@ const COLORS = {
   deleted: 0xed4245,
   renamed: 0x5865f2,
   limit: 0x5865f2,
+  status: 0x5865f2,
   locked: 0xfee75c,
   unlocked: 0x57f287,
+  ghosted: 0x99aab5,
+  unhidden: 0x57f287,
   permit: 0x57f287,
-  reject: 0xed4245
+  reject: 0xed4245,
+  invite: 0x5865f2,
+  transfer: 0xf1c40f,
+  claim: 0xf1c40f
 };
 
 /** Formats an elapsed duration in milliseconds as `Xh Ym Zs`, `Ym Zs`, or `Zs`. */
@@ -91,17 +97,27 @@ function buildLogEmbed(event) {
   }
 
   if (event.type === 'limit') {
+    const baseLimit = event.limit ? String(event.limit) : 'Unlimited';
+    const limitLabel = event.preset ? `${baseLimit} (${event.preset})` : baseLimit;
     return embed
       .setColor(COLORS.limit)
       .setTitle(`${E.settings} Temp VC User Limit Updated`)
       .addFields(
         { name: 'Channel', value: channelLabel(event), inline: true },
         { name: 'By', value: `<@${event.actorId}>`, inline: true },
-        {
-          name: 'New Limit',
-          value: event.limit ? String(event.limit) : 'Unlimited',
-          inline: true
-        }
+        { name: 'New Limit', value: limitLabel, inline: true }
+      );
+  }
+
+  if (event.type === 'status') {
+    const hasStatus = Boolean(event.status);
+    return embed
+      .setColor(COLORS.status)
+      .setTitle(`${E.info} Temp VC Status ${hasStatus ? 'Updated' : 'Cleared'}`)
+      .addFields(
+        { name: 'Channel', value: channelLabel(event), inline: true },
+        { name: 'By', value: `<@${event.actorId}>`, inline: true },
+        { name: 'Status', value: hasStatus ? event.status : 'Cleared', inline: false }
       );
   }
 
@@ -113,6 +129,61 @@ function buildLogEmbed(event) {
       .addFields(
         { name: 'Channel', value: channelLabel(event), inline: true },
         { name: 'By', value: `<@${event.actorId}>`, inline: true }
+      );
+  }
+
+  if (event.type === 'ghost') {
+    const hidden = Boolean(event.hidden);
+    return embed
+      .setColor(hidden ? COLORS.ghosted : COLORS.unhidden)
+      .setTitle(`${hidden ? E.offline : E.online} Temp VC ${hidden ? 'Ghosted' : 'Unhidden'}`)
+      .addFields(
+        { name: 'Channel', value: channelLabel(event), inline: true },
+        { name: 'By', value: `<@${event.actorId}>`, inline: true }
+      );
+  }
+
+  if (event.type === 'invite') {
+    const fields = [
+      { name: 'Channel', value: channelLabel(event), inline: true },
+      { name: 'By', value: `<@${event.actorId}>`, inline: true },
+      { name: 'Invited', value: (event.targets || []).join(', ') || 'None', inline: false }
+    ];
+    if (event.dmClosed?.length) {
+      fields.push({ name: 'Permitted (DMs closed)', value: event.dmClosed.join(', '), inline: false });
+    }
+    return embed
+      .setColor(COLORS.invite)
+      .setTitle(`${E.link} Temp VC User Invited`)
+      .addFields(fields);
+  }
+
+  if (event.type === 'transfer') {
+    return embed
+      .setColor(COLORS.transfer)
+      .setTitle(`${E.crown} Temp VC Ownership Transferred`)
+      .addFields(
+        { name: 'Channel', value: channelLabel(event), inline: true },
+        { name: 'By', value: `<@${event.actorId}>`, inline: true },
+        {
+          name: 'Owner Change',
+          value: `<@${event.previousOwnerId}> → <@${event.newOwnerId}>`,
+          inline: false
+        }
+      );
+  }
+
+  if (event.type === 'claim') {
+    return embed
+      .setColor(COLORS.claim)
+      .setTitle(`${E.crown} Temp VC Ownership Claimed`)
+      .addFields(
+        { name: 'Channel', value: channelLabel(event), inline: true },
+        {
+          name: 'Owner Change',
+          value: `<@${event.previousOwnerId}> → <@${event.newOwnerId}>`,
+          inline: true
+        }
       );
   }
 

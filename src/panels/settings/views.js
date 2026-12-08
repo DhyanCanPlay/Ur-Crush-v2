@@ -17,6 +17,7 @@ const {
   UserSelectMenuBuilder
 } = require('discord.js');
 const E = require('../../emoji');
+const { getConfiguredHubs } = require('../../features/tempvc/hubs');
 
 const GROUP_FIELDS = {
   domains: { key: 'domains', label: 'Domains', singular: 'domain', mention: (value) => value },
@@ -158,9 +159,13 @@ function homeView(settings) {
       },
       {
         name: `${E.channel} Temp VC`,
-        value: settings.tempVcEnabled
-          ? `${E.online} ${settings.tempVcHubChannelId ? `Enabled (${channelMention(settings.tempVcHubChannelId)})` : 'Enabled'}`
-          : `${E.offline} Disabled`,
+        value: (() => {
+          if (!settings.tempVcEnabled) return `${E.offline} Disabled`;
+          const hubs = getConfiguredHubs(settings);
+          if (!hubs.length) return `${E.online} Enabled`;
+          const extra = hubs.length > 1 ? ` +${hubs.length - 1} more` : '';
+          return `${E.online} Enabled (${channelMention(hubs[0].channelId)}${extra})`;
+        })(),
         inline: true
       },
       {

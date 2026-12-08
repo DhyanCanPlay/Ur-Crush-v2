@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   ButtonStyle,
   Collection,
+  MessageFlags,
   OverwriteType,
   PermissionFlagsBits,
   PermissionsBitField
@@ -62,17 +63,46 @@ function makeRecord(overrides = {}) {
     ownerId: 'owner-1',
     panelMessageId: 'panel-msg-1',
     locked: false,
+    hidden: false,
+    voiceStatus: null,
     createdAt: new Date('2026-12-08T00:00:00.000Z'),
     ...overrides
   };
 }
 
-function makeMember({ id, permissions = [], voiceChannelId = null, disconnectError = null }) {
+function inspectV2Panel(payload) {
+  assert.equal(payload.embeds, undefined);
+  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  assert.equal(payload.components.length, 1);
+  const container = payload.components[0].toJSON();
+  assert.equal(container.type, 17);
+  const texts = container.components.filter((c) => c.type === 10).map((c) => c.content);
+  const rows = container.components.filter((c) => c.type === 1).map((r) => r.components);
+  const buttons = rows.flat().filter((c) => c.type === 2);
+  const selects = rows.flat().filter((c) => c.type === 3);
+  return { container, texts, joinedText: texts.join('\n'), rows, buttons, selects };
+}
+
+function makeMember({
+  id,
+  bot = false,
+  permissions = [],
+  voiceChannelId = null,
+  disconnectError = null,
+  dmError = null
+}) {
   const disconnectCalls = [];
+  const dmMessages = [];
   return {
     id,
-    user: { id, bot: false },
+    user: { id, bot },
     permissions: new PermissionsBitField(permissions),
+    dmMessages,
+    send: async (payload) => {
+      if (dmError) throw dmError;
+      dmMessages.push(payload);
+      return { id: `dm-${id}` };
+    },
     voice: {
       channelId: voiceChannelId,
       disconnectCalls,
@@ -84,10 +114,21 @@ function makeMember({ id, permissions = [], voiceChannelId = null, disconnectErr
   };
 }
 
-function makeGuild({ id = 'guild-1', channels = [], cachedMembers = [], fetchedMembers = [] } = {}) {
+function makeGuild({
+  id = 'guild-1',
+  name = 'Test Server',
+  channels = [],
+  cachedMembers = [],
+  fetchedMembers = [],
+  voiceStates = []
+} = {}) {
   const fetchMap = new Map(fetchedMembers.map((m) => [m.id, m]));
   return {
     id,
+    name,
+    voiceStates: {
+      cache: new Collection(voiceStates.map((vs) => [vs.id, vs]))
+    },
     channels: {
       cache: new Collection(channels.map((c) => [c.id, c]))
     },
@@ -108,12 +149,16 @@ function makeChannel({
   setNameError = null,
   setUserLimitError = null,
   overwriteEditError = null,
+  createInviteError = null,
+  restPutError = null,
   events = null
 } = {}) {
   const setNameCalls = [];
   const setUserLimitCalls = [];
   const overwriteEdits = [];
   const panelEdits = [];
+  const inviteCalls = [];
+  const restPutCalls = [];
 
   const panelMessage = {
     id: panelMessageId,
@@ -127,11 +172,22 @@ function makeChannel({
     id,
     name,
     userLimit,
-    guild: guild || { id: 'guild-1' },
+    guild: guild || { id: 'guild-1', name: 'Test Server' },
+    client: {
+      rest: {
+        put: async (route, options) => {
+          restPutCalls.push({ route, options });
+          if (restPutError) throw restPutError;
+          return {};
+        }
+      }
+    },
     setNameCalls,
     setUserLimitCalls,
     overwriteEdits,
     panelEdits,
+    inviteCalls,
+    restPutCalls,
     setName: async (nextName) => {
       if (events) events.push('setName');
       setNameCalls.push(nextName);
@@ -145,6 +201,11 @@ function makeChannel({
       if (setUserLimitError) throw setUserLimitError;
       channel.userLimit = nextLimit;
       return channel;
+    },
+    createInvite: async (options) => {
+      inviteCalls.push(options);
+      if (createInviteError) throw createInviteError;
+      return { code: 'abc123', url: 'https://discord.gg/abc123' };
     },
     permissionOverwrites: {
       edit: async (targetId, perms, options) => {
@@ -173,6 +234,7 @@ function makeInteraction({
   values = [],
   guild = null,
   clientUserId = 'bot-1',
+  rest = null,
   events = null
 }) {
   const calls = [];
@@ -181,7 +243,7 @@ function makeInteraction({
     user: { id: userId },
     memberPermissions: new PermissionsBitField(permissions),
     guild,
-    client: { user: { id: clientUserId } },
+    client: { user: { id: clientUserId }, rest },
     values,
     deferred: false,
     replied: false,
@@ -191,6 +253,7 @@ function makeInteraction({
     },
     isButton: () => kind === 'button',
     isUserSelectMenu: () => kind === 'select',
+    isStringSelectMenu: () => kind === 'stringSelect',
     isModalSubmit: () => kind === 'modal',
     reply: async (payload) => {
       if (interaction.deferred || interaction.replied) {
@@ -254,49 +317,68 @@ test.after(() => {
   else process.env.OWNER_ID = prevOwnerId;
 });
 
-test('buildPanelPayload renders embed metadata and 5 control buttons for unlocked and locked states', () => {
-  const unlockedRecord = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: false });
+test('buildPanelPayload renders Components V2 Container with metadata, 10 buttons, and preset select', () => {
+  const unlockedRecord = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: false, hidden: false });
   const channel = makeChannel({ id: 'vc-1', name: 'Chill Lounge', userLimit: 0 });
 
   const unlocked = buildPanelPayload(channel, unlockedRecord);
-  assert.equal(unlocked.embeds.length, 1);
-  assert.equal(unlocked.components.length, 1);
+  const v2 = inspectV2Panel(unlocked);
+  assert.equal(v2.container.accent_color, 0x5865f2);
+  assert.match(v2.joinedText, /Temp VC Controls/);
+  assert.match(v2.joinedText, /Chill Lounge/);
+  assert.match(v2.joinedText, /<@owner-1>/);
+  assert.match(v2.joinedText, /Unlocked/);
+  assert.match(v2.joinedText, /Visible/);
+  assert.match(v2.joinedText, /Unlimited/);
+  assert.match(v2.joinedText, /Claim/);
 
-  const embedJson = unlocked.embeds[0].toJSON();
-  assert.equal(embedJson.title, `${E.channel} Temp VC Controls`);
-  assert.match(embedJson.description, /Chill Lounge/);
-  assert.equal(embedJson.footer.text, 'Only the room owner or server admins can use these controls.');
-
-  const fieldValues = embedJson.fields.map((f) => f.value);
-  assert.ok(fieldValues.includes('<@owner-1>'));
-  assert.ok(fieldValues.includes('Unlocked'));
-  assert.ok(fieldValues.includes('Unlimited'));
-
-  const buttons = unlocked.components[0].toJSON().components;
-  assert.equal(buttons.length, 5);
+  assert.equal(v2.buttons.length, 10);
   assert.deepEqual(
-    buttons.map((b) => ({ custom_id: b.custom_id, label: b.label, style: b.style })),
+    v2.buttons.map((b) => ({ custom_id: b.custom_id, label: b.label, style: b.style })),
     [
       { custom_id: 'tempvc:rename:vc-1', label: 'Rename', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:limit:vc-1', label: 'Limit', style: ButtonStyle.Secondary },
+      { custom_id: 'tempvc:status:vc-1', label: 'Status', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:lock:vc-1', label: 'Lock', style: ButtonStyle.Secondary },
+      { custom_id: 'tempvc:ghost:vc-1', label: 'Ghost', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:permit:vc-1', label: 'Permit', style: ButtonStyle.Success },
-      { custom_id: 'tempvc:reject:vc-1', label: 'Reject', style: ButtonStyle.Danger }
+      { custom_id: 'tempvc:reject:vc-1', label: 'Reject', style: ButtonStyle.Danger },
+      { custom_id: 'tempvc:invite:vc-1', label: 'Invite', style: ButtonStyle.Primary },
+      { custom_id: 'tempvc:transfer:vc-1', label: 'Transfer', style: ButtonStyle.Secondary },
+      { custom_id: 'tempvc:claim:vc-1', label: 'Claim', style: ButtonStyle.Secondary }
     ]
   );
 
-  channel.userLimit = 5;
-  const lockedRecord = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: true });
-  const locked = buildPanelPayload(channel, lockedRecord);
-  const lockedEmbed = locked.embeds[0].toJSON();
-  const lockedFieldValues = lockedEmbed.fields.map((f) => f.value);
-  assert.ok(lockedFieldValues.includes('Locked'));
-  assert.ok(lockedFieldValues.includes('5'));
+  assert.equal(v2.selects.length, 1);
+  assert.equal(v2.selects[0].custom_id, 'tempvc:select:preset:vc-1');
+  assert.deepEqual(
+    v2.selects[0].options.map((o) => o.value),
+    ['duo', 'trio', 'squad', 'unlimited']
+  );
 
-  const lockedBtn = locked.components[0].toJSON().components[2];
-  assert.equal(lockedBtn.custom_id, 'tempvc:lock:vc-1');
-  assert.equal(lockedBtn.label, 'Unlock');
-  assert.equal(lockedBtn.style, ButtonStyle.Primary);
+  channel.userLimit = 5;
+  const lockedRecord = makeRecord({
+    channelId: 'vc-1',
+    ownerId: 'owner-1',
+    locked: true,
+    hidden: true,
+    voiceStatus: 'Ranked Duo'
+  });
+  const locked = buildPanelPayload(channel, lockedRecord);
+  const lockedV2 = inspectV2Panel(locked);
+  assert.equal(lockedV2.container.accent_color, 0x99aab5);
+  assert.match(lockedV2.joinedText, /Locked/);
+  assert.match(lockedV2.joinedText, /Ghosted/);
+  assert.match(lockedV2.joinedText, /5/);
+  assert.match(lockedV2.joinedText, /Ranked Duo/);
+
+  const lockBtn = lockedV2.buttons.find((b) => b.custom_id === 'tempvc:lock:vc-1');
+  assert.equal(lockBtn.label, 'Unlock');
+  assert.equal(lockBtn.style, ButtonStyle.Primary);
+
+  const ghostBtn = lockedV2.buttons.find((b) => b.custom_id === 'tempvc:ghost:vc-1');
+  assert.equal(ghostBtn.label, 'Unhide');
+  assert.equal(ghostBtn.style, ButtonStyle.Primary);
 });
 
 test('rename rate-limit helpers allow 2 renames per 10m, block 3rd with retryAfterSeconds, expire, and clear', () => {
@@ -469,7 +551,7 @@ test('rename modal validates input, enforces rate limit, defers before setName, 
   assert.deepEqual(events, ['deferReply', 'setName', 'editReply']);
   assert.deepEqual(channel.setNameCalls, ['Late Night Talk']);
   assert.equal(channel.panelEdits.length, 1);
-  assert.match(channel.panelEdits[0].embeds[0].toJSON().description, /Late Night Talk/);
+  assert.match(inspectV2Panel(channel.panelEdits[0]).joinedText, /Late Night Talk/);
   assert.deepEqual(adminSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
   assert.equal(adminSubmit.calls[1].type, 'editReply');
   assert.match(adminSubmit.calls[1].payload.content, /Late Night Talk/);
@@ -564,7 +646,7 @@ test('limit modal validates integers 0..99, defers before setUserLimit, updates 
   assert.deepEqual(events, ['deferReply', 'setUserLimit', 'editReply']);
   assert.deepEqual(channel.setUserLimitCalls, [5]);
   assert.equal(channel.panelEdits.length, 1);
-  assert.ok(channel.panelEdits[0].embeds[0].toJSON().fields.some((f) => f.value === '5'));
+  assert.match(inspectV2Panel(channel.panelEdits[0]).joinedText, /\*\*User Limit:\*\* 5/);
   assert.deepEqual(validSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
   assert.equal(validSubmit.calls[1].type, 'editReply');
   assert.match(validSubmit.calls[1].payload.content, /\*\*5\*\*/);
@@ -588,7 +670,7 @@ test('limit modal validates integers 0..99, defers before setUserLimit, updates 
   assert.deepEqual(channel.setUserLimitCalls, [5, 0]);
   assert.equal(msgEditCalls.length, 1);
   assert.equal(msgEditCalls[0].msgId, 'panel-msg-1');
-  assert.ok(msgEditCalls[0].payload.embeds[0].toJSON().fields.some((f) => f.value === 'Unlimited'));
+  assert.match(inspectV2Panel(msgEditCalls[0].payload).joinedText, /\*\*User Limit:\*\* Unlimited/);
   assert.deepEqual(zeroSubmit.calls[0], { type: 'deferReply', payload: { ephemeral: true } });
   assert.equal(zeroSubmit.calls[1].type, 'editReply');
   assert.match(zeroSubmit.calls[1].payload.content, /Unlimited/);
@@ -619,7 +701,11 @@ test('lock button defers update, toggles permissions + DB state, and refreshes p
     { ViewChannel: true, Connect: true }
   );
   assert.equal(storedRows.get('vc-1').locked, true);
-  assert.equal(lockBtn.calls[1].payload.components[0].toJSON().components[2].label, 'Unlock');
+  assert.equal(
+    inspectV2Panel(lockBtn.calls[1].payload).buttons.find((b) => b.custom_id === 'tempvc:lock:vc-1')
+      .label,
+    'Unlock'
+  );
 
   channel.overwriteEdits.length = 0;
   const unlockBtn = makeInteraction({
@@ -636,7 +722,11 @@ test('lock button defers update, toggles permissions + DB state, and refreshes p
     { Connect: null }
   );
   assert.equal(storedRows.get('vc-1').locked, false);
-  assert.equal(unlockBtn.calls[1].payload.components[0].toJSON().components[2].label, 'Lock');
+  assert.equal(
+    inspectV2Panel(unlockBtn.calls[1].payload).buttons.find((b) => b.custom_id === 'tempvc:lock:vc-1')
+      .label,
+    'Lock'
+  );
 });
 
 test('permit and reject buttons show user select menus and handle selections properly', async () => {
@@ -695,8 +785,16 @@ test('permit and reject buttons show user select menus and handle selections pro
   });
   assert.equal(permitSelectInteraction.calls[1].type, 'editReply');
   assert.deepEqual(channel.overwriteEdits, [
-    { id: 'user-regular', perms: { Connect: true }, options: { type: OverwriteType.Member } },
-    { id: 'user-away', perms: { Connect: true }, options: { type: OverwriteType.Member } }
+    {
+      id: 'user-regular',
+      perms: { ViewChannel: true, Connect: true },
+      options: { type: OverwriteType.Member }
+    },
+    {
+      id: 'user-away',
+      perms: { ViewChannel: true, Connect: true },
+      options: { type: OverwriteType.Member }
+    }
   ]);
   assert.match(permitSelectInteraction.calls[1].payload.content, /<@user-regular>/);
   assert.match(permitSelectInteraction.calls[1].payload.content, /<@user-away>/);
@@ -956,5 +1054,251 @@ test('panel actions evict stale DB/cache record and rename history on 10003 Unkn
       recordRename('vc-1', Date.now());
     }
     assert.equal(checkRenameAllowance('vc-1').allowed, true, scenario.name);
+  }
+});
+
+test('ghost button toggles ViewChannel visibility, persists hidden state, and refreshes V2 panel', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', hidden: false }));
+  const channel = makeChannel({ id: 'vc-1', name: 'Secret Room' });
+  const guild = makeGuild({ id: 'guild-1', channels: [channel] });
+  channel.guild = guild;
+
+  const ghostBtn = makeInteraction({ customId: 'tempvc:ghost:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(ghostBtn), true);
+  assert.equal(ghostBtn.calls[0].type, 'deferUpdate');
+  assert.deepEqual(channel.overwriteEdits.find((e) => e.id === 'guild-1')?.perms, {
+    ViewChannel: false
+  });
+  assert.equal(storedRows.get('vc-1').hidden, true);
+  const ghostedPanel = inspectV2Panel(ghostBtn.calls[1].payload);
+  assert.match(ghostedPanel.joinedText, /Ghosted/);
+  assert.equal(
+    ghostedPanel.buttons.find((b) => b.custom_id === 'tempvc:ghost:vc-1').label,
+    'Unhide'
+  );
+
+  channel.overwriteEdits.length = 0;
+  const unhideBtn = makeInteraction({ customId: 'tempvc:ghost:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(unhideBtn), true);
+  assert.deepEqual(channel.overwriteEdits.find((e) => e.id === 'guild-1')?.perms, {
+    ViewChannel: null
+  });
+  assert.equal(storedRows.get('vc-1').hidden, false);
+  assert.equal(
+    inspectV2Panel(unhideBtn.calls[1].payload).buttons.find((b) => b.custom_id === 'tempvc:ghost:vc-1')
+      .label,
+    'Ghost'
+  );
+});
+
+test('status button opens modal and modal updates or clears Discord voice channel status', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', voiceStatus: null }));
+  const channel = makeChannel({ id: 'vc-1', name: 'Chill Room' });
+  const guild = makeGuild({ id: 'guild-1', channels: [channel] });
+  channel.guild = guild;
+
+  const statusBtn = makeInteraction({ customId: 'tempvc:status:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(statusBtn), true);
+  assert.equal(statusBtn.calls[0].type, 'showModal');
+  assert.equal(statusBtn.calls[0].modal.toJSON().custom_id, 'tempvc:modal:status:vc-1');
+
+  const setSubmit = makeInteraction({
+    customId: 'tempvc:modal:status:vc-1',
+    kind: 'modal',
+    fields: { status: '  Playing Valorant  ' },
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(setSubmit), true);
+  assert.equal(channel.restPutCalls.length, 1);
+  assert.equal(channel.restPutCalls[0].route, '/channels/vc-1/voice-status');
+  assert.deepEqual(channel.restPutCalls[0].options, { body: { status: 'Playing Valorant' } });
+  assert.equal(storedRows.get('vc-1').voiceStatus, 'Playing Valorant');
+  assert.match(inspectV2Panel(channel.panelEdits[0]).joinedText, /Playing Valorant/);
+
+  const clearSubmit = makeInteraction({
+    customId: 'tempvc:modal:status:vc-1',
+    kind: 'modal',
+    fields: { status: '   ' },
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(clearSubmit), true);
+  assert.deepEqual(channel.restPutCalls[1].options, { body: { status: '' } });
+  assert.equal(storedRows.get('vc-1').voiceStatus, null);
+  assert.match(clearSubmit.calls[1].payload.content, /cleared/i);
+});
+
+test('invite button permits selected users, sends DM invites, falls back with link on closed DMs, and skips bots', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+  const friendOpen = makeMember({ id: 'friend-1' });
+  const friendClosed = makeMember({
+    id: 'friend-2',
+    dmError: Object.assign(new Error('Cannot send messages to this user'), { code: 50007 })
+  });
+  const botMember = makeMember({ id: 'bot-2', bot: true });
+
+  const channel = makeChannel({ id: 'vc-1', name: 'Duo Room' });
+  const guild = makeGuild({
+    id: 'guild-1',
+    name: 'Ur Crush',
+    channels: [channel],
+    cachedMembers: [friendOpen, friendClosed, botMember]
+  });
+  channel.guild = guild;
+
+  const inviteBtn = makeInteraction({ customId: 'tempvc:invite:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(inviteBtn), true);
+  assert.equal(inviteBtn.calls[0].payload.components[0].toJSON().components[0].custom_id, 'tempvc:select:invite:vc-1');
+
+  const inviteSelect = makeInteraction({
+    customId: 'tempvc:select:invite:vc-1',
+    kind: 'select',
+    values: ['friend-1', 'friend-2', 'bot-2'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(inviteSelect), true);
+  assert.equal(channel.inviteCalls.length, 1);
+  assert.deepEqual(channel.overwriteEdits, [
+    {
+      id: 'friend-1',
+      perms: { ViewChannel: true, Connect: true },
+      options: { type: OverwriteType.Member }
+    },
+    {
+      id: 'friend-2',
+      perms: { ViewChannel: true, Connect: true },
+      options: { type: OverwriteType.Member }
+    }
+  ]);
+  assert.equal(friendOpen.dmMessages.length, 1);
+  assert.match(friendOpen.dmMessages[0].content, /https:\/\/discord\.gg\/abc123/);
+
+  const summary = inviteSelect.calls[1].payload.content;
+  assert.match(summary, /<@friend-1>/);
+  assert.match(summary, /<@friend-2>/);
+  assert.match(summary, /https:\/\/discord\.gg\/abc123/);
+  assert.match(summary, /cannot invite bots/i);
+});
+
+test('transfer button hands ownership to another non-bot member and refreshes V2 panel', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+  const nextOwner = makeMember({ id: 'member-2', voiceChannelId: 'vc-1' });
+  const botUser = makeMember({ id: 'bot-2', bot: true });
+  const channel = makeChannel({ id: 'vc-1', name: 'Squad VC' });
+  const guild = makeGuild({
+    id: 'guild-1',
+    channels: [channel],
+    cachedMembers: [nextOwner, botUser]
+  });
+  channel.guild = guild;
+
+  const transferBtn = makeInteraction({ customId: 'tempvc:transfer:vc-1', kind: 'button', guild });
+  assert.equal(await handleTempVcInteraction(transferBtn), true);
+  const selectJson = transferBtn.calls[0].payload.components[0].toJSON().components[0];
+  assert.equal(selectJson.custom_id, 'tempvc:select:transfer:vc-1');
+  assert.equal(selectJson.max_values, 1);
+
+  const botTransfer = makeInteraction({
+    customId: 'tempvc:select:transfer:vc-1',
+    kind: 'select',
+    values: ['bot-2'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(botTransfer), true);
+  assert.match(botTransfer.calls[1].payload.content, /bot/i);
+  assert.equal(storedRows.get('vc-1').ownerId, 'owner-1');
+
+  const validTransfer = makeInteraction({
+    customId: 'tempvc:select:transfer:vc-1',
+    kind: 'select',
+    values: ['member-2'],
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(validTransfer), true);
+  assert.equal(storedRows.get('vc-1').ownerId, 'member-2');
+  assert.deepEqual(channel.overwriteEdits, [
+    {
+      id: 'member-2',
+      perms: { ViewChannel: true, Connect: true },
+      options: { type: OverwriteType.Member }
+    }
+  ]);
+  assert.match(inspectV2Panel(channel.panelEdits[0]).joinedText, /<@member-2>/);
+});
+
+test('claim button lets a connected member claim an abandoned VC and blocks ineligible callers', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+  const channel = makeChannel({ id: 'vc-1', name: 'Open VC' });
+  const guild = makeGuild({
+    id: 'guild-1',
+    channels: [channel],
+    voiceStates: [
+      { id: 'owner-1', channelId: 'vc-1' },
+      { id: 'member-2', channelId: 'vc-1' }
+    ]
+  });
+  channel.guild = guild;
+
+  // Blocked while owner is still present
+  const blockedWhilePresent = makeInteraction({
+    customId: 'tempvc:claim:vc-1',
+    userId: 'member-2',
+    kind: 'button',
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(blockedWhilePresent), true);
+  assert.match(blockedWhilePresent.calls[0].payload.content, /still in this voice channel/i);
+
+  // Blocked if caller is not connected to this VC
+  guild.voiceStates.cache.delete('owner-1');
+  const blockedOutsider = makeInteraction({
+    customId: 'tempvc:claim:vc-1',
+    userId: 'outsider-3',
+    kind: 'button',
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(blockedOutsider), true);
+  assert.match(blockedOutsider.calls[0].payload.content, /must be connected/i);
+
+  // Allowed once owner leaves and caller is inside
+  const claimSuccess = makeInteraction({
+    customId: 'tempvc:claim:vc-1',
+    userId: 'member-2',
+    kind: 'button',
+    guild
+  });
+  assert.equal(await handleTempVcInteraction(claimSuccess), true);
+  assert.equal(claimSuccess.calls[0].type, 'deferUpdate');
+  assert.equal(storedRows.get('vc-1').ownerId, 'member-2');
+  assert.match(inspectV2Panel(claimSuccess.calls[1].payload).joinedText, /<@member-2>/);
+  assert.equal(claimSuccess.calls[2].type, 'followUp');
+  assert.match(claimSuccess.calls[2].payload.content, /claimed ownership/i);
+});
+
+test('preset string select applies Duo / Trio / Squad / Unlimited limits and updates V2 panel', async () => {
+  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
+  const channel = makeChannel({ id: 'vc-1', name: 'Gaming Room', userLimit: 0 });
+  const guild = makeGuild({ id: 'guild-1', channels: [channel] });
+  channel.guild = guild;
+
+  for (const [presetId, expectedLimit, expectedLabel] of [
+    ['duo', 2, 'Duo'],
+    ['trio', 3, 'Trio'],
+    ['squad', 4, 'Squad'],
+    ['unlimited', 0, 'Unlimited']
+  ]) {
+    const select = makeInteraction({
+      customId: 'tempvc:select:preset:vc-1',
+      kind: 'stringSelect',
+      values: [presetId],
+      guild
+    });
+    assert.equal(await handleTempVcInteraction(select), true);
+    assert.equal(select.calls[0].type, 'deferUpdate');
+    assert.equal(channel.userLimit, expectedLimit);
+    assert.match(
+      inspectV2Panel(select.calls[1].payload).joinedText,
+      new RegExp(`\\*\\*User Limit:\\*\\* ${expectedLimit || 'Unlimited'}`)
+    );
+    assert.match(select.calls[2].payload.content, new RegExp(expectedLabel));
   }
 });

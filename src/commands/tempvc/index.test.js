@@ -60,6 +60,7 @@ function makeInteraction({
     PermissionFlagsBits.MoveMembers,
     PermissionFlagsBits.ManageRoles
   ]),
+  subcommandGroup = null,
   subcommand,
   channels = {},
   strings = {},
@@ -114,6 +115,7 @@ function makeInteraction({
     deferred: false,
     replied: false,
     options: {
+      getSubcommandGroup: () => subcommandGroup,
       getSubcommand: () => subcommand,
       getChannel: (name) => channels[name] ?? null,
       getString: (name) => (name in strings ? strings[name] : null),
@@ -157,7 +159,7 @@ test('command metadata and registry registration', () => {
   const json = data.toJSON();
   assert.deepEqual(
     json.options.map((opt) => opt.name),
-    ['setup', 'disable', 'status', 'config']
+    ['setup', 'disable', 'status', 'config', 'hub']
   );
   assert.equal(commandMap.get('tempvc'), require('./index'));
 });
@@ -571,4 +573,64 @@ test('/tempvc config rejects invalid values without saving partial updates', asy
   assert.equal(interaction.replies.length, 1);
   assert.equal(interaction.replies[0].ephemeral, true);
   assert.match(interaction.replies[0].content, /between 0 and 99/);
+});
+
+test('/tempvc hub add, list, and remove manage multiple Duo/Trio/Squad hubs', async () => {
+  resetStubs();
+
+  const addDuo = makeInteraction({
+    subcommandGroup: 'hub',
+    subcommand: 'add',
+    strings: { preset: 'duo' }
+  });
+  await execute(addDuo);
+  assert.equal(addDuo.createdChannels[0].name, 'Temp Voice');
+  assert.equal(addDuo.createdChannels[1].name, 'Join Duo');
+  const afterDuo = effectiveSettings('guild-1');
+  assert.equal(afterDuo.tempVcEnabled, true);
+  assert.equal(afterDuo.tempVcHubs.length, 1);
+  assert.equal(afterDuo.tempVcHubs[0].userLimit, 2);
+  assert.equal(afterDuo.tempVcHubs[0].nameTemplate, "{user}'s Duo");
+
+  const duoHubId = afterDuo.tempVcHubs[0].channelId;
+
+  const addSquad = makeInteraction({
+    subcommandGroup: 'hub',
+    subcommand: 'add',
+    strings: { preset: 'squad' },
+    channels: { hub: { id: 'hub-squad', parentId: afterDuo.tempVcCategoryId } }
+  });
+  await execute(addSquad);
+  assert.equal(addSquad.createdChannels.length, 0);
+  const afterSquad = effectiveSettings('guild-1');
+  assert.equal(afterSquad.tempVcHubs.length, 2);
+  assert.equal(afterSquad.tempVcHubs[1].userLimit, 4);
+
+  const list = makeInteraction({ subcommandGroup: 'hub', subcommand: 'list' });
+  await execute(list);
+  const listDesc = list.replies[0].embeds[0].toJSON().description;
+  assert.match(listDesc, new RegExp(duoHubId));
+  assert.match(listDesc, /hub-squad/);
+  assert.match(listDesc, /DUO/);
+  assert.match(listDesc, /SQUAD/);
+
+  const removeFirst = makeInteraction({
+    subcommandGroup: 'hub',
+    subcommand: 'remove',
+    channels: { hub: { id: duoHubId } }
+  });
+  await execute(removeFirst);
+  assert.equal(effectiveSettings('guild-1').tempVcEnabled, true);
+  assert.equal(effectiveSettings('guild-1').tempVcHubs.length, 1);
+  assert.equal(effectiveSettings('guild-1').tempVcHubChannelId, 'hub-squad');
+
+  const removeLast = makeInteraction({
+    subcommandGroup: 'hub',
+    subcommand: 'remove',
+    channels: { hub: { id: 'hub-squad' } }
+  });
+  await execute(removeLast);
+  assert.equal(effectiveSettings('guild-1').tempVcEnabled, false);
+  assert.equal(effectiveSettings('guild-1').tempVcHubs.length, 0);
+  assert.equal(effectiveSettings('guild-1').tempVcHubChannelId, null);
 });

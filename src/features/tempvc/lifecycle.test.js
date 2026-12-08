@@ -304,8 +304,9 @@ test('hub join creates VC in configured category or hub parent, saves record, mo
 
   assert.deepEqual(alice.voice.setChannelCalls, [created.id]);
   assert.equal(created.sentPayloads.length, 1);
-  assert.equal(created.sentPayloads[0].embeds.length, 1);
+  assert.equal(created.sentPayloads[0].embeds, undefined);
   assert.equal(created.sentPayloads[0].components.length, 1);
+  assert.equal(created.sentPayloads[0].components[0].toJSON().type, 17);
 
   const saved = storedTempVcs.get(created.id);
   assert.equal(saved.guildId, 'guild-1');
@@ -1025,6 +1026,52 @@ test('lifecycle posts created/deleted logs to tempVcLogChannelId and clears it i
 
   await handleChannelDelete({ id: 'log-1', guildId: 'guild-1', guild });
   assert.equal(storedSettings.get('guild-1').tempVcLogChannelId, null);
+});
+
+test('multi-hub spawns rooms using each hub preset/template/limit and keeps Temp VC enabled until last hub is deleted', async () => {
+  const catGames = makeCategory({ id: 'cat-games' });
+  const duoHub = makeVoiceChannel({ id: 'hub-duo', name: 'Join Duo', parentId: 'cat-games', parent: catGames });
+  const squadHub = makeVoiceChannel({ id: 'hub-squad', name: 'Join Squad', parentId: 'cat-games', parent: catGames });
+  const guild = makeGuild({ id: 'guild-1', channels: [catGames, duoHub, squadHub] });
+
+  storedSettings.set('guild-1', {
+    tempVcEnabled: true,
+    tempVcHubChannelId: 'hub-duo',
+    tempVcHubs: [
+      { channelId: 'hub-duo', categoryId: 'cat-games', nameTemplate: "{user}'s Duo", userLimit: 2, preset: 'duo' },
+      { channelId: 'hub-squad', categoryId: 'cat-games', nameTemplate: "{user}'s Squad", userLimit: 4, preset: 'squad' }
+    ]
+  });
+
+  const alice = makeMember({ id: 'alice-1', displayName: 'Alice', channelId: 'hub-duo' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild, member: alice },
+    { channelId: 'hub-duo', channel: duoHub, guild, member: alice }
+  );
+
+  const bob = makeMember({ id: 'bob-1', displayName: 'Bob', channelId: 'hub-squad' });
+  await handleVoiceStateUpdate(
+    { channelId: null, guild, member: bob },
+    { channelId: 'hub-squad', channel: squadHub, guild, member: bob }
+  );
+
+  assert.equal(guild.createdChannels.length, 2);
+  assert.equal(guild.createdChannels[0].name, "Alice's Duo");
+  assert.equal(guild.createdChannels[0].createOptions.userLimit, 2);
+  assert.equal(guild.createdChannels[1].name, "Bob's Squad");
+  assert.equal(guild.createdChannels[1].createOptions.userLimit, 4);
+
+  // Deleting one hub keeps Temp VC enabled with the remaining hub
+  await handleChannelDelete({ id: 'hub-duo', guildId: 'guild-1', guild });
+  assert.equal(storedSettings.get('guild-1').tempVcEnabled, true);
+  assert.equal(storedSettings.get('guild-1').tempVcHubChannelId, 'hub-squad');
+  assert.equal(storedSettings.get('guild-1').tempVcHubs.length, 1);
+
+  // Deleting the final hub disables Temp VC
+  await handleChannelDelete({ id: 'hub-squad', guildId: 'guild-1', guild });
+  assert.equal(storedSettings.get('guild-1').tempVcEnabled, false);
+  assert.equal(storedSettings.get('guild-1').tempVcHubChannelId, null);
+  assert.equal(storedSettings.get('guild-1').tempVcHubs.length, 0);
 });
 
 

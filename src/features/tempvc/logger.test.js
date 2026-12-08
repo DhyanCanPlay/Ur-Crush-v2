@@ -85,6 +85,86 @@ test('buildLogEmbed builds descriptive embeds for all lifecycle and panel event 
   }).toJSON();
   assert.ok(reject.fields.some((f) => f.value.includes('<@u-3>')));
   assert.ok(reject.fields.some((f) => f.value.includes('<@u-4>')));
+
+  const presetLimit = buildLogEmbed({
+    type: 'limit',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    limit: 2,
+    preset: 'Duo'
+  }).toJSON();
+  assert.ok(presetLimit.fields.some((f) => f.name === 'New Limit' && f.value === '2 (Duo)'));
+
+  const ghosted = buildLogEmbed({
+    type: 'ghost',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    hidden: true
+  }).toJSON();
+  assert.match(ghosted.title, /Ghosted/);
+
+  const unhidden = buildLogEmbed({
+    type: 'ghost',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    hidden: false
+  }).toJSON();
+  assert.match(unhidden.title, /Unhidden/);
+
+  const statusSet = buildLogEmbed({
+    type: 'status',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    status: 'Ranked Duo'
+  }).toJSON();
+  assert.match(statusSet.title, /Status Updated/);
+  assert.ok(statusSet.fields.some((f) => f.value === 'Ranked Duo'));
+
+  const statusCleared = buildLogEmbed({
+    type: 'status',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    status: null
+  }).toJSON();
+  assert.match(statusCleared.title, /Status Cleared/);
+
+  const invite = buildLogEmbed({
+    type: 'invite',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    targets: ['<@u-2>'],
+    dmClosed: ['<@u-3>']
+  }).toJSON();
+  assert.match(invite.title, /Invited/);
+  assert.ok(invite.fields.some((f) => f.value.includes('<@u-2>')));
+  assert.ok(invite.fields.some((f) => f.value.includes('<@u-3>')));
+
+  const transfer = buildLogEmbed({
+    type: 'transfer',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    actorId: 'u-1',
+    previousOwnerId: 'u-1',
+    newOwnerId: 'u-2'
+  }).toJSON();
+  assert.match(transfer.title, /Transferred/);
+  assert.ok(transfer.fields.some((f) => f.value.includes('<@u-1>') && f.value.includes('<@u-2>')));
+
+  const claim = buildLogEmbed({
+    type: 'claim',
+    channelId: 'vc-1',
+    channelName: 'Room',
+    previousOwnerId: 'u-1',
+    newOwnerId: 'u-5'
+  }).toJSON();
+  assert.match(claim.title, /Claimed/);
+  assert.ok(claim.fields.some((f) => f.value.includes('<@u-5>')));
 });
 
 test('logTempVcEvent skips when tempVcLogChannelId is unset and sends when configured', async () => {

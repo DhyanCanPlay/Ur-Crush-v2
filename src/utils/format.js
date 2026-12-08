@@ -11,6 +11,7 @@ function formatValue(value, key) {
   if (Array.isArray(value)) {
     if (key === 'antiLinksGroups') return `${value.length} group(s)`;
     if (key === 'scamDetectMessages') return value.length ? `${value.length} message(s)` : 'default text';
+    if (key === 'tempVcHubs') return value.length ? `${value.length} hub(s)` : 'none';
     if (!value.length) return 'none';
     const mention = ID_MENTIONS[key] || ((id) => `<#${id}>`);
     return value.map(mention).join(', ');

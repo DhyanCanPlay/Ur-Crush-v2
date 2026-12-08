@@ -74,8 +74,20 @@ async function connectDatabase() {
       owner_id TEXT NOT NULL,
       panel_message_id TEXT,
       locked BOOLEAN NOT NULL DEFAULT FALSE,
+      hidden BOOLEAN NOT NULL DEFAULT FALSE,
+      voice_status TEXT,
       created_at BIGINT NOT NULL
     )
+  `);
+
+  await pool.query(`
+    ALTER TABLE temp_voice_channels
+      ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE
+  `);
+
+  await pool.query(`
+    ALTER TABLE temp_voice_channels
+      ADD COLUMN IF NOT EXISTS voice_status TEXT
   `);
 
   await pool.query(`
@@ -157,6 +169,8 @@ function mapTempVoiceRow(row) {
     ownerId: row.owner_id,
     panelMessageId: row.panel_message_id ?? null,
     locked: Boolean(row.locked),
+    hidden: Boolean(row.hidden),
+    voiceStatus: row.voice_status ?? null,
     createdAt: new Date(Number(row.created_at))
   };
 }
@@ -176,13 +190,15 @@ async function saveTempVoiceChannel(record) {
   await pool.query(
     `
       INSERT INTO temp_voice_channels
-        (channel_id, guild_id, owner_id, panel_message_id, locked, created_at)
-      VALUES ($1, $2, $3, $4, $5, $6)
+        (channel_id, guild_id, owner_id, panel_message_id, locked, hidden, voice_status, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       ON CONFLICT (channel_id) DO UPDATE SET
         guild_id = EXCLUDED.guild_id,
         owner_id = EXCLUDED.owner_id,
         panel_message_id = EXCLUDED.panel_message_id,
         locked = EXCLUDED.locked,
+        hidden = EXCLUDED.hidden,
+        voice_status = EXCLUDED.voice_status,
         created_at = EXCLUDED.created_at
     `,
     [
@@ -191,6 +207,8 @@ async function saveTempVoiceChannel(record) {
       record.ownerId,
       record.panelMessageId ?? null,
       Boolean(record.locked),
+      Boolean(record.hidden),
+      record.voiceStatus ?? null,
       new Date(record.createdAt || Date.now()).getTime()
     ]
   );
