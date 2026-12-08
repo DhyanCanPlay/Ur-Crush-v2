@@ -6,3 +6,5 @@ key.key
 bot.err.log
 bot.log
 bot-run.log
+.worktrees/
+.superpowers/
