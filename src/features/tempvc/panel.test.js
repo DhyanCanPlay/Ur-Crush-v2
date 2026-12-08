@@ -317,7 +317,7 @@ test.after(() => {
   else process.env.OWNER_ID = prevOwnerId;
 });
 
-test('buildPanelPayload renders Components V2 Container with metadata, 10 buttons, and preset select', () => {
+test('buildPanelPayload renders Components V2 Container with metadata and 2 balanced 5-button rows', () => {
   const unlockedRecord = makeRecord({ channelId: 'vc-1', ownerId: 'owner-1', locked: false, hidden: false });
   const channel = makeChannel({ id: 'vc-1', name: 'Chill Lounge', userLimit: 0 });
 
@@ -332,12 +332,16 @@ test('buildPanelPayload renders Components V2 Container with metadata, 10 button
   assert.match(v2.joinedText, /Unlimited/);
   assert.match(v2.joinedText, /Claim/);
 
+  assert.equal(v2.rows.length, 2);
+  assert.equal(v2.rows[0].length, 5);
+  assert.equal(v2.rows[1].length, 5);
+  assert.equal(v2.selects.length, 0);
   assert.equal(v2.buttons.length, 10);
   assert.deepEqual(
     v2.buttons.map((b) => ({ custom_id: b.custom_id, label: b.label, style: b.style })),
     [
       { custom_id: 'tempvc:rename:vc-1', label: 'Rename', style: ButtonStyle.Secondary },
-      { custom_id: 'tempvc:limit:vc-1', label: 'Limit', style: ButtonStyle.Secondary },
+      { custom_id: 'tempvc:limit:vc-1', label: 'Custom Limit', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:status:vc-1', label: 'Status', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:lock:vc-1', label: 'Lock', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:ghost:vc-1', label: 'Ghost', style: ButtonStyle.Secondary },
@@ -347,13 +351,6 @@ test('buildPanelPayload renders Components V2 Container with metadata, 10 button
       { custom_id: 'tempvc:transfer:vc-1', label: 'Transfer', style: ButtonStyle.Secondary },
       { custom_id: 'tempvc:claim:vc-1', label: 'Claim', style: ButtonStyle.Secondary }
     ]
-  );
-
-  assert.equal(v2.selects.length, 1);
-  assert.equal(v2.selects[0].custom_id, 'tempvc:select:preset:vc-1');
-  assert.deepEqual(
-    v2.selects[0].options.map((o) => o.value),
-    ['duo', 'trio', 'squad', 'unlimited']
   );
 
   channel.userLimit = 5;
@@ -1272,33 +1269,4 @@ test('claim button lets a connected member claim an abandoned VC and blocks inel
   assert.match(inspectV2Panel(claimSuccess.calls[1].payload).joinedText, /<@member-2>/);
   assert.equal(claimSuccess.calls[2].type, 'followUp');
   assert.match(claimSuccess.calls[2].payload.content, /claimed ownership/i);
-});
-
-test('preset string select applies Duo / Trio / Squad / Unlimited limits and updates V2 panel', async () => {
-  await saveTempVc(makeRecord({ channelId: 'vc-1', ownerId: 'owner-1' }));
-  const channel = makeChannel({ id: 'vc-1', name: 'Gaming Room', userLimit: 0 });
-  const guild = makeGuild({ id: 'guild-1', channels: [channel] });
-  channel.guild = guild;
-
-  for (const [presetId, expectedLimit, expectedLabel] of [
-    ['duo', 2, 'Duo'],
-    ['trio', 3, 'Trio'],
-    ['squad', 4, 'Squad'],
-    ['unlimited', 0, 'Unlimited']
-  ]) {
-    const select = makeInteraction({
-      customId: 'tempvc:select:preset:vc-1',
-      kind: 'stringSelect',
-      values: [presetId],
-      guild
-    });
-    assert.equal(await handleTempVcInteraction(select), true);
-    assert.equal(select.calls[0].type, 'deferUpdate');
-    assert.equal(channel.userLimit, expectedLimit);
-    assert.match(
-      inspectV2Panel(select.calls[1].payload).joinedText,
-      new RegExp(`\\*\\*User Limit:\\*\\* ${expectedLimit || 'Unlimited'}`)
-    );
-    assert.match(select.calls[2].payload.content, new RegExp(expectedLabel));
-  }
 });

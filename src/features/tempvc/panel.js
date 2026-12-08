@@ -13,8 +13,6 @@ const {
   Routes,
   SeparatorBuilder,
   SeparatorSpacingSize,
-  StringSelectMenuBuilder,
-  StringSelectMenuOptionBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -22,7 +20,6 @@ const {
 } = require('discord.js');
 const { getTempVc, saveTempVc, removeTempVc } = require('../../data/tempVoice');
 const { MAX_CHANNEL_NAME_LENGTH, sanitizeChannelName } = require('./naming');
-const { PRESET_ORDER, TEMP_VC_PRESETS, getPreset } = require('./hubs');
 const {
   applyGhostState,
   applyLockState,
@@ -62,7 +59,6 @@ const BUTTON_ACTIONS = new Set([
 ]);
 const MODAL_ACTIONS = new Set(['rename', 'limit', 'status']);
 const USER_SELECT_ACTIONS = new Set(['permit', 'reject', 'invite', 'transfer']);
-const STRING_SELECT_ACTIONS = new Set(['preset']);
 
 /** channelId -> sorted number[] of rename timestamps within RENAME_WINDOW_MS */
 const renameTimestamps = new Map();
@@ -170,7 +166,7 @@ function buildPanelPayload(channel, record) {
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`tempvc:limit:${record.channelId}`)
-      .setLabel('Limit')
+      .setLabel('Custom Limit')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`tempvc:status:${record.channelId}`)
@@ -209,22 +205,6 @@ function buildPanelPayload(channel, record) {
       .setStyle(ButtonStyle.Secondary)
   );
 
-  const presetMenu = new StringSelectMenuBuilder()
-    .setCustomId(`tempvc:select:preset:${record.channelId}`)
-    .setPlaceholder('Quick limit template (Duo / Trio / Squad / Unlimited)')
-    .addOptions(
-      PRESET_ORDER.map((presetId) => {
-        const preset = TEMP_VC_PRESETS[presetId];
-        const label = preset.userLimit ? `${preset.label} (${preset.userLimit})` : preset.label;
-        return new StringSelectMenuOptionBuilder()
-          .setLabel(label)
-          .setDescription(preset.description)
-          .setValue(preset.id);
-      })
-    );
-
-  const presetRow = new ActionRowBuilder().addComponents(presetMenu);
-
   const container = new ContainerBuilder()
     .setAccentColor(resolveAccentColor(record))
     .addTextDisplayComponents(
@@ -241,7 +221,7 @@ function buildPanelPayload(channel, record) {
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
     )
-    .addActionRowComponents(roomRow, accessRow, presetRow)
+    .addActionRowComponents(roomRow, accessRow)
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small)
     )
@@ -273,18 +253,6 @@ function parseCustomId(interaction) {
       parts[3]
     ) {
       return { kind: 'select', action: parts[2], channelId: parts[3] };
-    }
-    return null;
-  }
-
-  if (interaction.isStringSelectMenu?.()) {
-    if (
-      parts.length === 4 &&
-      parts[1] === 'select' &&
-      STRING_SELECT_ACTIONS.has(parts[2]) &&
-      parts[3]
-    ) {
-      return { kind: 'stringSelect', action: parts[2], channelId: parts[3] };
     }
     return null;
   }
@@ -488,11 +456,12 @@ async function handleButton(interaction, action, channel, record) {
     await interaction.showModal(
       buildTextInputModal({
         customId: `tempvc:modal:limit:${channelId}`,
-        title: 'Set User Limit',
+        title: 'Set Custom User Limit',
         inputId: 'limit',
-        label: 'User Limit (0 = unlimited, 1-99)',
+        label: 'Enter user limit (0 = unlimited, 1-99)',
         value: String(channel.userLimit || 0),
-        maxLength: 2
+        maxLength: 2,
+        placeholder: '0 for unlimited, or 1-99'
       })
     );
     return true;
@@ -747,48 +716,6 @@ async function handleModal(interaction, action, channel, record) {
   if (action === 'limit') return handleLimitModal(interaction, channel, record);
   if (action === 'status') return handleStatusModal(interaction, channel, record);
   return false;
-}
-
-async function handlePresetSelect(interaction, channel, record) {
-  const preset = getPreset(interaction.values?.[0]);
-  if (!preset) {
-    await interaction.reply({ content: 'Unknown room template.', ephemeral: true });
-    return true;
-  }
-
-  await interaction.deferUpdate();
-
-  let updatedChannel;
-  try {
-    updatedChannel = await channel.setUserLimit(preset.userLimit);
-  } catch (error) {
-    const handled = await handleDiscordActionError(
-      error,
-      record.channelId,
-      (content) => interaction.followUp({ content, ephemeral: true }),
-      'I am missing permissions to update the user limit (check **Manage Channels**).'
-    );
-    if (handled) return true;
-    throw error;
-  }
-
-  const viewChannel = withChannelMetadata(channel, updatedChannel, { userLimit: preset.userLimit });
-  await interaction.editReply(buildPanelPayload(viewChannel, record));
-  await interaction.followUp({
-    content: preset.userLimit
-      ? `Applied **${preset.label}** template (user limit set to **${preset.userLimit}**).`
-      : 'Applied **Unlimited** template (user limit removed).',
-    ephemeral: true
-  });
-  void logTempVcEvent(interaction.guild, {
-    type: 'limit',
-    channelId: record.channelId,
-    channelName: channel.name,
-    actorId: interaction.user.id,
-    limit: preset.userLimit,
-    preset: preset.label
-  });
-  return true;
 }
 
 async function handlePermitSelect(interaction, channel, record) {
@@ -1179,9 +1106,6 @@ async function handleTempVcInteraction(interaction) {
 
   if (kind === 'button') return handleButton(interaction, action, channel, record);
   if (kind === 'modal') return handleModal(interaction, action, channel, record);
-  if (kind === 'stringSelect') {
-    if (action === 'preset') return handlePresetSelect(interaction, channel, record);
-  }
   if (kind === 'select') {
     if (action === 'permit') return handlePermitSelect(interaction, channel, record);
     if (action === 'reject') return handleRejectSelect(interaction, channel, record);

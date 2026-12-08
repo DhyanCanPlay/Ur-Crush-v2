@@ -7,9 +7,11 @@
  * `tempVcDefaultUserLimit`).
  */
 
+const { ChannelType } = require('discord.js');
 const { DEFAULT_NAME_TEMPLATE } = require('./naming');
 
 const MAX_HUBS_PER_GUILD = 10;
+const SQUAD_PRESET_IDS = Object.freeze(['duo', 'trio', 'squad']);
 
 const TEMP_VC_PRESETS = Object.freeze({
   duo: Object.freeze({
@@ -182,8 +184,120 @@ function formatHubSummary(hub) {
   return `<#${hub.channelId}> (${presetTag}${limitText} · \`${hub.nameTemplate}\`)`;
 }
 
+/**
+ * Provisions Join-to-Create trigger voice channels for the given preset IDs
+ * (defaults to Duo, Trio, Squad), skipping any preset that already has an
+ * active configured hub in the guild.
+ */
+async function createPresetTriggerHubs({
+  guild,
+  settings,
+  category = null,
+  presetIds = SQUAD_PRESET_IDS,
+  reason = 'Temp VC preset trigger channels'
+}) {
+  const existingHubs = getConfiguredHubs(settings);
+  const channelsCache = guild?.channels?.cache;
+  const skipped = [];
+  const toCreate = [];
+
+  for (const presetId of presetIds) {
+    const preset = getPreset(presetId);
+    if (!preset) continue;
+
+    const already = existingHubs.find((hub) => {
+      if (hub.preset !== preset.id) return false;
+      if (channelsCache && typeof channelsCache.has === 'function' && channelsCache.size > 0) {
+        return channelsCache.has(hub.channelId);
+      }
+      return true;
+    });
+
+    if (already) {
+      skipped.push(already);
+    } else {
+      toCreate.push(preset);
+    }
+  }
+
+  let workingSettings = {
+    ...settings,
+    tempVcHubs: existingHubs,
+    tempVcHubChannelId: existingHubs[0]?.channelId ?? settings?.tempVcHubChannelId ?? null
+  };
+
+  if (!toCreate.length) {
+    return {
+      created: [],
+      skipped,
+      hubs: existingHubs,
+      primaryHubChannelId: workingSettings.tempVcHubChannelId,
+      categoryId: category?.id ?? settings?.tempVcCategoryId ?? null
+    };
+  }
+
+  if (existingHubs.length + toCreate.length > MAX_HUBS_PER_GUILD) {
+    throw new Error(
+      `Adding ${toCreate.length} trigger hub(s) would exceed the limit of ${MAX_HUBS_PER_GUILD} hubs per server.`
+    );
+  }
+
+  let targetCategoryId = category?.id ?? settings?.tempVcCategoryId ?? null;
+  let createdCategory = null;
+
+  if (!targetCategoryId) {
+    createdCategory = await guild.channels.create({
+      name: 'Temp Voice',
+      type: ChannelType.GuildCategory,
+      reason
+    });
+    targetCategoryId = createdCategory.id;
+  }
+
+  const created = [];
+  try {
+    for (const preset of toCreate) {
+      const channel = await guild.channels.create({
+        name: preset.defaultHubName,
+        type: ChannelType.GuildVoice,
+        parent: targetCategoryId,
+        reason
+      });
+
+      const result = upsertHub(workingSettings, {
+        channelId: channel.id,
+        categoryId: targetCategoryId,
+        nameTemplate: preset.defaultNameTemplate,
+        userLimit: preset.userLimit,
+        preset: preset.id
+      });
+
+      workingSettings = {
+        ...workingSettings,
+        tempVcHubs: result.hubs,
+        tempVcHubChannelId: result.primaryHubChannelId
+      };
+      created.push(result.hub);
+    }
+  } catch (error) {
+    if (createdCategory && created.length === 0) {
+      await createdCategory.delete?.('Rollback failed Temp VC preset trigger setup').catch(() => {});
+    }
+    throw error;
+  }
+
+  return {
+    created,
+    skipped,
+    hubs: workingSettings.tempVcHubs,
+    primaryHubChannelId: workingSettings.tempVcHubChannelId,
+    categoryId: targetCategoryId
+  };
+}
+
 module.exports = {
   MAX_HUBS_PER_GUILD,
+  SQUAD_PRESET_IDS,
   TEMP_VC_PRESETS,
   PRESET_ORDER,
   getPreset,
@@ -192,5 +306,6 @@ module.exports = {
   findHubByChannelId,
   upsertHub,
   removeHub,
-  formatHubSummary
+  formatHubSummary,
+  createPresetTriggerHubs
 };

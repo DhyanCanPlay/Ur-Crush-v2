@@ -8,7 +8,8 @@ const {
   findHubByChannelId,
   upsertHub,
   removeHub,
-  formatHubSummary
+  formatHubSummary,
+  createPresetTriggerHubs
 } = require('./hubs');
 
 test('getPreset resolves Duo, Trio, Squad, and Unlimited presets case-insensitively', () => {
@@ -85,4 +86,51 @@ test('upsertHub inserts, updates existing hub, enforces MAX_HUBS_PER_GUILD, and 
 
   const notRemoved = removeHub({ tempVcHubs: removed.hubs }, 'nonexistent');
   assert.equal(notRemoved.removed, false);
+});
+
+test('createPresetTriggerHubs creates Join Duo, Join Trio, and Join Squad trigger VCs and skips existing presets', async () => {
+  const createdChannels = [];
+  let seq = 1;
+  const guild = {
+    channels: {
+      cache: new Map(),
+      create: async (opts) => {
+        const ch = { id: `trig-${seq++}`, name: opts.name, type: opts.type, parentId: opts.parent ?? null };
+        createdChannels.push(ch);
+        guild.channels.cache.set(ch.id, ch);
+        return ch;
+      }
+    }
+  };
+
+  const first = await createPresetTriggerHubs({
+    guild,
+    settings: { tempVcHubs: [], tempVcHubChannelId: null, tempVcCategoryId: null }
+  });
+  assert.equal(first.created.length, 3);
+  assert.equal(first.skipped.length, 0);
+  assert.deepEqual(
+    createdChannels.map((c) => c.name),
+    ['Temp Voice', 'Join Duo', 'Join Trio', 'Join Squad']
+  );
+  assert.deepEqual(
+    first.created.map((h) => [h.preset, h.userLimit]),
+    [
+      ['duo', 2],
+      ['trio', 3],
+      ['squad', 4]
+    ]
+  );
+
+  // Calling again skips all 3 already-existing trigger VCs
+  const second = await createPresetTriggerHubs({
+    guild,
+    settings: {
+      tempVcHubs: first.hubs,
+      tempVcHubChannelId: first.primaryHubChannelId,
+      tempVcCategoryId: first.categoryId
+    }
+  });
+  assert.equal(second.created.length, 0);
+  assert.equal(second.skipped.length, 3);
 });

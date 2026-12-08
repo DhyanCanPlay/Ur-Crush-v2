@@ -76,6 +76,12 @@ const data = new SlashCommandBuilder()
               .addChannelTypes(ChannelType.GuildCategory)
               .setRequired(false)
           )
+          .addBooleanOption((option) =>
+            option
+              .setName('create_presets')
+              .setDescription('Also create Join Duo (2), Join Trio (3), and Join Squad (4) trigger VCs')
+              .setRequired(false)
+          )
       )
     )
   )
@@ -133,6 +139,18 @@ const data = new SlashCommandBuilder()
               .setDescription('Configured hub voice channel to remove')
               .addChannelTypes(ChannelType.GuildVoice)
               .setRequired(true)
+          )
+      )
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName('presets')
+          .setDescription('Create Join Duo (2), Join Trio (3), and Join Squad (4) trigger voice channels.')
+          .addChannelOption((option) =>
+            option
+              .setName('category')
+              .setDescription('Category for the Duo, Trio, and Squad trigger VCs (optional)')
+              .addChannelTypes(ChannelType.GuildCategory)
+              .setRequired(false)
           )
       )
       .addSubcommand((subcommand) =>

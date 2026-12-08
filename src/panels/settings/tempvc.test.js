@@ -484,22 +484,24 @@ test('Temp VC Manage Hubs sub-view creates Duo preset hub and unlinks hubs via s
       'settings:tempvc:hub-create:duo',
       'settings:tempvc:hub-create:trio',
       'settings:tempvc:hub-create:squad',
+      'settings:tempvc:hub-create:all',
       'settings:tempvc'
     ]
   );
 
-  const createDuo = makeInteraction({
-    customId: 'settings:tempvc:hub-create:duo',
+  const createAll = makeInteraction({
+    customId: 'settings:tempvc:hub-create:all',
     kind: 'button',
     guild: mockGuild
   });
-  assert.equal(await handleSettingsInteraction(createDuo), true);
-  assert.equal(created.length, 2);
-  assert.equal(created[1].name, 'Join Duo');
+  assert.equal(await handleSettingsInteraction(createAll), true);
+  assert.deepEqual(
+    created.map((c) => c.name),
+    ['Temp Voice', 'Join Duo', 'Join Trio', 'Join Squad']
+  );
   const settingsAfterCreate = effectiveSettings('guild-1');
   assert.equal(settingsAfterCreate.tempVcEnabled, true);
-  assert.equal(settingsAfterCreate.tempVcHubs.length, 1);
-  assert.equal(settingsAfterCreate.tempVcHubs[0].userLimit, 2);
+  assert.equal(settingsAfterCreate.tempVcHubs.length, 3);
 
   const removeSelect = makeInteraction({
     customId: 'settings:tempvc:hub-remove',
@@ -509,6 +511,6 @@ test('Temp VC Manage Hubs sub-view creates Duo preset hub and unlinks hubs via s
   });
   assert.equal(await handleSettingsInteraction(removeSelect), true);
   const settingsAfterRemove = effectiveSettings('guild-1');
-  assert.equal(settingsAfterRemove.tempVcHubs.length, 0);
-  assert.equal(settingsAfterRemove.tempVcEnabled, false);
+  assert.equal(settingsAfterRemove.tempVcHubs.length, 2);
+  assert.equal(settingsAfterRemove.tempVcEnabled, true);
 });

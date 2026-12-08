@@ -634,3 +634,38 @@ test('/tempvc hub add, list, and remove manage multiple Duo/Trio/Squad hubs', as
   assert.equal(effectiveSettings('guild-1').tempVcHubs.length, 0);
   assert.equal(effectiveSettings('guild-1').tempVcHubChannelId, null);
 });
+
+test('/tempvc hub presets and /tempvc setup create_presets:true create Duo, Trio, and Squad trigger VCs', async () => {
+  resetStubs();
+  const presetsCmd = makeInteraction({
+    subcommandGroup: 'hub',
+    subcommand: 'presets'
+  });
+  await execute(presetsCmd);
+  assert.deepEqual(
+    presetsCmd.createdChannels.map((c) => c.name),
+    ['Temp Voice', 'Join Duo', 'Join Trio', 'Join Squad']
+  );
+  const afterPresets = effectiveSettings('guild-1');
+  assert.equal(afterPresets.tempVcEnabled, true);
+  assert.deepEqual(
+    afterPresets.tempVcHubs.map((h) => [h.preset, h.userLimit]),
+    [
+      ['duo', 2],
+      ['trio', 3],
+      ['squad', 4]
+    ]
+  );
+
+  resetStubs();
+  const setupWithPresets = makeInteraction({
+    subcommand: 'setup',
+    booleans: { create_presets: true }
+  });
+  await execute(setupWithPresets);
+  assert.deepEqual(
+    setupWithPresets.createdChannels.map((c) => c.name),
+    ['Temp Voice', 'Join to Create', 'Join Duo', 'Join Trio', 'Join Squad']
+  );
+  assert.equal(effectiveSettings('guild-1').tempVcHubs.length, 4);
+});

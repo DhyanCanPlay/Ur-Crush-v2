@@ -21,6 +21,7 @@ const {
 const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig');
 const { parseSetting } = require('../../data/settings');
 const {
+  createPresetTriggerHubs,
   formatHubSummary,
   getConfiguredHubs,
   getPreset,
@@ -188,9 +189,10 @@ function tempVcHubsView(settings) {
 
   components.push(
     new ActionRowBuilder().addComponents(
-      button('settings:tempvc:hub-create:duo', '+ Duo Hub (2)', ButtonStyle.Success, E.add),
-      button('settings:tempvc:hub-create:trio', '+ Trio Hub (3)', ButtonStyle.Success, E.add),
-      button('settings:tempvc:hub-create:squad', '+ Squad Hub (4)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:duo', '+ Duo (2)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:trio', '+ Trio (3)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:squad', '+ Squad (4)', ButtonStyle.Success, E.add),
+      button('settings:tempvc:hub-create:all', '+ All 3', ButtonStyle.Primary, E.channel),
       button('settings:tempvc', 'Back', ButtonStyle.Secondary, E.back)
     )
   );
@@ -241,8 +243,50 @@ async function sendEphemeralNotice(interaction, content) {
 }
 
 async function handlePresetHubCreate(interaction, settings, presetKey) {
+  if (!interaction.guild?.channels?.create) {
+    await sendEphemeralNotice(interaction, `${E.warning} Unable to create trigger VC here.`);
+    await applyView(interaction, tempVcHubsView(settings));
+    return true;
+  }
+
+  if (presetKey === 'all') {
+    try {
+      const result = await createPresetTriggerHubs({
+        guild: interaction.guild,
+        settings,
+        reason: 'Temp VC Duo/Trio/Squad trigger VCs'
+      });
+
+      if (result.created.length) {
+        await updateGuildSetting(interaction.guildId, 'tempVcHubs', result.hubs);
+        await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', result.primaryHubChannelId);
+        if (!settings.tempVcCategoryId && result.categoryId) {
+          await updateGuildSetting(interaction.guildId, 'tempVcCategoryId', result.categoryId);
+        }
+        await updateGuildSetting(interaction.guildId, 'tempVcEnabled', true);
+        await sendEphemeralNotice(
+          interaction,
+          `${E.check} Created trigger VCs: ${result.created.map((h) => `<#${h.channelId}>`).join(', ')}.`
+        );
+      } else {
+        await sendEphemeralNotice(
+          interaction,
+          `${E.info} Duo, Trio, and Squad trigger VCs are already configured.`
+        );
+      }
+    } catch (error) {
+      await sendEphemeralNotice(
+        interaction,
+        `${E.warning} Could not create Duo/Trio/Squad trigger VCs (${error?.message || 'missing permissions'}).`
+      );
+    }
+
+    await applyView(interaction, tempVcHubsView(await getGuildSettings(interaction.guildId)));
+    return true;
+  }
+
   const preset = getPreset(presetKey);
-  if (!preset || !interaction.guild?.channels?.create) {
+  if (!preset) {
     await sendEphemeralNotice(interaction, `${E.warning} Unable to create preset hub channel here.`);
     await applyView(interaction, tempVcHubsView(settings));
     return true;

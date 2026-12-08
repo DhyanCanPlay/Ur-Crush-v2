@@ -5,6 +5,7 @@ const { getGuildSettings, updateGuildSetting } = require('../../data/guildConfig
 const { listGuildTempVcs } = require('../../data/tempVoice');
 const { parseSetting } = require('../../data/settings');
 const {
+  createPresetTriggerHubs,
   formatHubSummary,
   getConfiguredHubs,
   getPreset,
@@ -140,6 +141,7 @@ async function handleSetup(interaction) {
   const hub = interaction.options.getChannel('hub');
   const category = interaction.options.getChannel('category');
   const logChannel = interaction.options.getChannel('log_channel');
+  const createPresets = interaction.options.getBoolean?.('create_presets') ?? false;
 
   let updates;
   try {
@@ -198,8 +200,36 @@ async function handleSetup(interaction) {
     return;
   }
 
-  await updateGuildSetting(interaction.guildId, 'tempVcHubs', hubResult.hubs);
-  await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', targetHub.id);
+  let finalHubs = hubResult.hubs;
+  let primaryHubId = targetHub.id;
+  let createdPresetHubs = [];
+
+  if (createPresets) {
+    try {
+      const presetResult = await createPresetTriggerHubs({
+        guild: interaction.guild,
+        settings: {
+          ...currentSettings,
+          tempVcHubs: finalHubs,
+          tempVcHubChannelId: primaryHubId,
+          tempVcCategoryId: targetCategoryId
+        },
+        category: targetCategoryId ? { id: targetCategoryId } : null,
+        reason: 'Temp VC setup trigger presets'
+      });
+      finalHubs = presetResult.hubs;
+      primaryHubId = presetResult.primaryHubChannelId || primaryHubId;
+      createdPresetHubs = presetResult.created;
+    } catch (error) {
+      await interaction.editReply({
+        content: `${E.warning} Primary hub was created, but failed to create Duo/Trio/Squad trigger VCs (${error?.message || 'unknown error'}).`
+      });
+      return;
+    }
+  }
+
+  await updateGuildSetting(interaction.guildId, 'tempVcHubs', finalHubs);
+  await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', primaryHubId);
   await updateGuildSetting(interaction.guildId, 'tempVcCategoryId', targetCategoryId);
   if (logChannel) {
     await updateGuildSetting(interaction.guildId, 'tempVcLogChannelId', logChannel.id);
@@ -219,16 +249,21 @@ async function handleSetup(interaction) {
   const categoryLabel = targetCategoryId ? `<#${targetCategoryId}>` : 'Inherit hub category';
   const logLabel = settings.tempVcLogChannelId ? `<#${settings.tempVcLogChannelId}>` : 'Not set';
 
-  await interaction.editReply({
-    content: [
-      `${E.check} Temp VC setup complete and enabled.`,
-      `**Hub:** <#${targetHub.id}>`,
-      `**Category:** ${categoryLabel}`,
-      `**Log Channel:** ${logLabel}`,
-      `**Name Template:** ${effectiveTemplate}`,
-      `**Default User Limit:** ${formatUserLimit(effectiveLimit)}`
-    ].join('\n')
-  });
+  const lines = [
+    `${E.check} Temp VC setup complete and enabled.`,
+    `**Hub:** <#${targetHub.id}>`,
+    `**Category:** ${categoryLabel}`,
+    `**Log Channel:** ${logLabel}`,
+    `**Name Template:** ${effectiveTemplate}`,
+    `**Default User Limit:** ${formatUserLimit(effectiveLimit)}`
+  ];
+  if (createdPresetHubs.length) {
+    lines.push(
+      `**Trigger VCs Created:** ${createdPresetHubs.map((h) => formatHubSummary(h)).join(', ')}`
+    );
+  }
+
+  await interaction.editReply({ content: lines.join('\n') });
 }
 
 async function handleHubAdd(interaction) {
@@ -342,6 +377,58 @@ async function handleHubRemove(interaction) {
     content: `${E.check} Removed <#${hub.id}> from Temp VC hubs.${suffix}`,
     ephemeral: true
   });
+}
+
+async function handleHubPresets(interaction) {
+  const category = interaction.options.getChannel('category');
+  const missingPermissions = findMissingBotPermissions(interaction.guild, category);
+  if (missingPermissions.length) {
+    await interaction.reply({
+      content: `${E.warning} I need the following permission(s) to create trigger VCs: ${missingPermissions.join(', ')}.`,
+      ephemeral: true
+    });
+    return;
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+  const settings = await getGuildSettings(interaction.guildId);
+
+  let result;
+  try {
+    result = await createPresetTriggerHubs({
+      guild: interaction.guild,
+      settings,
+      category,
+      reason: 'Temp VC Duo/Trio/Squad trigger VCs'
+    });
+  } catch (error) {
+    await interaction.editReply({
+      content: `${E.warning} Failed to create Duo/Trio/Squad trigger VCs (${error?.message || 'unknown error'}).`
+    });
+    return;
+  }
+
+  if (result.created.length) {
+    await updateGuildSetting(interaction.guildId, 'tempVcHubs', result.hubs);
+    await updateGuildSetting(interaction.guildId, 'tempVcHubChannelId', result.primaryHubChannelId);
+    if (!settings.tempVcCategoryId && result.categoryId) {
+      await updateGuildSetting(interaction.guildId, 'tempVcCategoryId', result.categoryId);
+    }
+    await updateGuildSetting(interaction.guildId, 'tempVcEnabled', true);
+  }
+
+  const lines = [];
+  if (result.created.length) {
+    lines.push(`${E.check} Created Duo/Trio/Squad trigger voice channels and enabled Temp VC:`);
+    lines.push(...result.created.map((hub) => `• ${formatHubSummary(hub)}`));
+  } else {
+    lines.push(`${E.info} Duo, Trio, and Squad trigger VCs are already configured.`);
+  }
+  if (result.skipped.length && result.created.length) {
+    lines.push(`**Already configured:** ${result.skipped.map((h) => `<#${h.channelId}>`).join(', ')}`);
+  }
+
+  await interaction.editReply({ content: lines.join('\n') });
 }
 
 async function handleHubList(interaction) {
@@ -493,6 +580,7 @@ const SUBCOMMAND_HANDLERS = {
 const HUB_SUBCOMMAND_HANDLERS = {
   add: handleHubAdd,
   remove: handleHubRemove,
+  presets: handleHubPresets,
   list: handleHubList
 };
 
